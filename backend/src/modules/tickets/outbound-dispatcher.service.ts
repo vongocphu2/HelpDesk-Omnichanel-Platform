@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -48,6 +48,9 @@ export class OutboundDispatcherService {
     agentId: string,
     dto: SendReplyDto,
   ): Promise<SendReplyResult> {
+    if (!dto.content.trim()) {
+      throw new BadRequestException('Nội dung phản hồi không được để trống');
+    }
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
         ticketIdentifier,

@@ -94,6 +94,13 @@ const service = new OutboundDispatcherService(
 // ─── Test cases ───────────────────────────────────────────────────────────────
 
 describe('OutboundDispatcherService.sendReply', () => {
+  it('rejects whitespace without storing or sending a reply', async () => {
+    const { service, messageRepo, gateway } = setup('web');
+    await expect(service.sendReply('TK-0002', 'agent-id', { content: '  \n' }))
+      .rejects.toMatchObject({ status: 400 });
+    expect(messageRepo.save).not.toHaveBeenCalled();
+    expect(gateway.emitNewMessage).not.toHaveBeenCalled();
+  });
 
   it('ném NotFoundException khi ticket không tồn tại', async () => {
     // ticketRepo.findOne trả null → ticket không có trong DB → 404
