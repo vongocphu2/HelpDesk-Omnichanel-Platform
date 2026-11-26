@@ -527,13 +527,20 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
               <div className="settings-card-heading settings-team-heading">
                 <div>
                   <h3>Thành viên workspace</h3>
+                  {isManager && (
+                    <p style={{ fontSize: "12px", color: "#6b7280", marginTop: "4px" }}>
+                      Chế độ Quản lý CSKH: Xem danh sách đội ngũ hỗ trợ (Chỉ Quản trị viên mới được thêm/xóa hoặc đổi vai trò).
+                    </p>
+                  )}
                 </div>
-                <button
-                  className="settings-primary-button"
-                  onClick={() => setMemberModal(true)}
-                >
-                  <Plus size={15} /> Thêm thành viên mới
-                </button>
+                {!isManager && !isAgent && (
+                  <button
+                    className="settings-primary-button"
+                    onClick={() => setMemberModal(true)}
+                  >
+                    <Plus size={15} /> Thêm thành viên mới
+                  </button>
+                )}
               </div>
               <div className="settings-team-table-wrap">
                 <table className="settings-team-table">
@@ -567,6 +574,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           <label className="settings-role-select-wrap">
                             <select
                               aria-label={`Vai trò ${member.name}`}
+                              disabled={isManager || isAgent}
                               value={member.role}
                               onChange={(event) =>
                                 setMembers((current) =>
@@ -598,13 +606,19 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           </span>
                         </td>
                         <td>
-                          <button
-                            className="settings-icon-button settings-remove-member"
-                            aria-label={`Xóa ${member.name}`}
-                            onClick={() => setMemberToDelete(member.id)}
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          {!isManager && !isAgent ? (
+                            <button
+                              className="settings-icon-button settings-remove-member"
+                              aria-label={`Xóa ${member.name}`}
+                              onClick={() => setMemberToDelete(member.id)}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: "11px", color: "#9ca3af" }}>
+                              Chỉ xem
+                            </span>
+                          )}
                         </td>
                       </tr>
                     ))}

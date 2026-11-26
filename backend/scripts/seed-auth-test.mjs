@@ -74,16 +74,24 @@ try {
                 await compare(password, user.password_hash);
 
             if (
-                !matches ||
-                user.status !== 'active' ||
-                user.role_name !== role
+                matches &&
+                user.status === 'active' &&
+                user.role_name === role
             ) {
-                throw new Error(
-                    `${email} da ton tai voi thong tin khac; khong ghi de`,
-                );
+                results.push({ email, role, result: 'EXISTS_OK' });
+                continue;
             }
 
-            results.push({ email, role, result: 'EXISTS_OK' });
+            const updatedHash = await hash(password, 12);
+            await client.query(
+                `UPDATE users
+                 SET password_hash = $1,
+                     role_id = $2,
+                     status = 'active'
+                 WHERE user_id = $3`,
+                [updatedHash, roleResult.rows[0].role_id, user.user_id],
+            );
+            results.push({ email, role, result: 'UPDATED_OK' });
             continue;
         }
 

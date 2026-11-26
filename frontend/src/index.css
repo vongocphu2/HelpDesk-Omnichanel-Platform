@@ -6970,3 +6970,93 @@ tbody tr:hover td {
     margin-left: 0;
   }
 }
+
+/* Role Workspace Separation Banner (Task 4.5 - Vo Hong Phuc) */
+.role-workspace-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 12px 24px 0;
+  padding: 12px 18px;
+  border-radius: 12px;
+  border: 1px solid #d1fae5;
+  background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+}
+.role-banner-manager {
+  border-color: #fed7aa;
+  background: linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%);
+}
+.role-banner-agent {
+  border-color: #ddd6fe;
+  background: linear-gradient(135deg, #f5f3ff 0%, #ede9fe 100%);
+}
+.role-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.role-banner-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #047857;
+  color: #ffffff;
+}
+.role-banner-manager .role-banner-badge {
+  background: #c2410c;
+}
+.role-banner-agent .role-banner-badge {
+  background: #6d28d9;
+}
+.role-banner-copy p {
+  margin: 0;
+  font-size: 12.5px;
+  color: #374151;
+}
+.role-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.role-banner-btn {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #ffffff;
+  color: #1f2937;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+.role-banner-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+.app-shell-dark .role-workspace-banner {
+  background: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.3);
+}
+.app-shell-dark .role-banner-manager {
+  background: rgba(249, 115, 22, 0.12);
+  border-color: rgba(249, 115, 22, 0.3);
+}
+.app-shell-dark .role-banner-agent {
+  background: rgba(139, 92, 246, 0.14);
+  border-color: rgba(139, 92, 246, 0.3);
+}
+.app-shell-dark .role-banner-copy p {
+  color: #e5e7eb;
+}
+.app-shell-dark .role-banner-btn {
+  background: #1f2937;
+  color: #f3f4f6;
+  border-color: #374151;
+}

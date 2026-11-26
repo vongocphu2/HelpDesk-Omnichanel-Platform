@@ -1638,45 +1638,78 @@ function Sidebar({
                 </button>
               ))}
               <span className="workspace-dropdown-divider" />
-              <button
-                className="workspace-action"
-                role="menuitem"
-                onClick={() => {
-                  setNewWorkspaceName("");
-                  setWorkspaceMenuOpen(false);
-                  setCreateWorkspaceOpen(true);
-                }}
-              >
-                <Plus size={15} /> Tạo không gian làm việc mới
-              </button>
-              <button
-                className="workspace-action"
-                role="menuitem"
-                onClick={() => {
-                  setWorkspaceMenuOpen(false);
-                  openSettings({ tab: "workspace" });
-                }}
-              >
-                <Settings size={15} /> Cài đặt không gian làm việc
-              </button>
-              <button
-                className="workspace-action workspace-upgrade-action"
-                role="menuitem"
-                onClick={() => {
-                  setWorkspaceMenuOpen(false);
-                  setPlansOpen(true);
-                }}
-              >
-                <Sparkles size={15} /> Nâng cấp gói dịch vụ{" "}
-                <ArrowRight size={14} />
-              </button>
+              {userDisplay.roleKey === "admin" ? (
+                <>
+                  <button
+                    className="workspace-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setNewWorkspaceName("");
+                      setWorkspaceMenuOpen(false);
+                      setCreateWorkspaceOpen(true);
+                    }}
+                  >
+                    <Plus size={15} /> Tạo không gian làm việc mới
+                  </button>
+                  <button
+                    className="workspace-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      openSettings({ tab: "workspace" });
+                    }}
+                  >
+                    <Settings size={15} /> Cài đặt không gian làm việc
+                  </button>
+                  <button
+                    className="workspace-action workspace-upgrade-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      setPlansOpen(true);
+                    }}
+                  >
+                    <Sparkles size={15} /> Nâng cấp gói dịch vụ{" "}
+                    <ArrowRight size={14} />
+                  </button>
+                </>
+              ) : (
+                <div
+                  style={{
+                    padding: "8px 12px",
+                    fontSize: "11px",
+                    color: "#6b7280",
+                    lineHeight: 1.4,
+                  }}
+                >
+                  Quyền hiện tại: <strong>{userDisplay.roleLabel}</strong>. Chỉ
+                  Quản trị viên mới được tạo hoặc nâng cấp Workspace.
+                </div>
+              )}
             </div>
           )}
         </div>
-        <p className="nav-caption">KHÔNG GIAN LÀM VIỆC</p>
+        <p className="nav-caption">
+          {userDisplay.roleKey === "admin"
+            ? "KHÔNG GIAN QUẢN TRỊ (ADMIN)"
+            : userDisplay.roleKey === "manager"
+              ? "KHÔNG GIAN QUẢN LÝ (MANAGER)"
+              : "BÀN LÀM VIỆC CSKH (AGENT)"}
+        </p>
         <nav className="nav-list" aria-label="Menu chính">
           {[
-            { label: "Dashboard", title: "Báo cáo", icon: LayoutDashboard },
+            ...(userDisplay.roleKey !== "agent"
+              ? [
+                  {
+                    label: "Dashboard",
+                    title:
+                      userDisplay.roleKey === "manager"
+                        ? "Giám sát SLA"
+                        : "Báo cáo",
+                    icon: LayoutDashboard,
+                  },
+                ]
+              : []),
             {
               label: "Unified Inbox",
               title: "Hộp thư",
@@ -1685,11 +1718,21 @@ function Sidebar({
             },
             {
               label: "Ticket List",
-              title: "Danh sách yêu cầu",
+              title:
+                userDisplay.roleKey === "manager"
+                  ? "Điều phối yêu cầu"
+                  : "Danh sách yêu cầu",
               icon: FileText,
               badge: stats?.total > 0 ? String(stats.total) : null,
             },
-            { label: "Settings", title: "Cài đặt", icon: Settings },
+            {
+              label: "Settings",
+              title:
+                userDisplay.roleKey === "agent"
+                  ? "Hồ sơ & Cài đặt"
+                  : "Cài đặt",
+              icon: Settings,
+            },
           ].map(({ label, title, icon: Icon, badge }) => (
             <button
               key={label}
@@ -2965,17 +3008,27 @@ function TicketManagement({ initialSearch = "", currentUser }) {
       <div className="ticket-management-heading">
         <div>
           <div className="ticket-management-title-line">
-            <h1>Danh sách yêu cầu</h1>
+            <h1>
+              {userDisplay.roleKey === "manager"
+                ? "Điều phối & Danh sách yêu cầu"
+                : "Danh sách yêu cầu"}
+            </h1>
             <span className="ticket-total-badge">{serverTotal} yêu cầu</span>
           </div>
-          <p>Theo dõi, phân công và xử lý các yêu cầu hỗ trợ.</p>
+          <p>
+            {canAssign
+              ? "Theo dõi, phân công Agent (Thủ công / Round-robin) và điều chỉnh độ ưu tiên."
+              : "Chế độ Nhân viên CSKH: Xem danh sách và cập nhật trạng thái xử lý yêu cầu."}
+          </p>
         </div>
-        <button
-          className="primary-button ticket-create-button"
-          onClick={openCreateDialog}
-        >
-          <Plus size={16} /> Tạo yêu cầu mới
-        </button>
+        {canAssign && (
+          <button
+            className="primary-button ticket-create-button"
+            onClick={openCreateDialog}
+          >
+            <Plus size={16} /> Tạo yêu cầu mới
+          </button>
+        )}
       </div>
 
       <TicketFeedStatus state={feedState} />
@@ -3234,18 +3287,21 @@ function TicketManagement({ initialSearch = "", currentUser }) {
                               <Eye size={15} /> Mở xem chi tiết
                             </button>
                             <button onClick={() => openEditDialog(ticket)}>
-                              <Pencil size={15} /> Chỉnh sửa
+                              <Pencil size={15} />{" "}
+                              {canAssign ? "Chỉnh sửa & Phân công" : "Cập nhật trạng thái"}
                             </button>
-                            <button
-                              className="ticket-action-danger"
-                              onClick={() => {
-                                setSelectedId(ticket.id);
-                                setOpenMenu(null);
-                                setDialog("delete");
-                              }}
-                            >
-                              <Trash2 size={15} /> Đóng yêu cầu
-                            </button>
+                            {canAssign && (
+                              <button
+                                className="ticket-action-danger"
+                                onClick={() => {
+                                  setSelectedId(ticket.id);
+                                  setOpenMenu(null);
+                                  setDialog("delete");
+                                }}
+                              >
+                                <Trash2 size={15} /> Đóng yêu cầu
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -3445,8 +3501,9 @@ function TicketManagement({ initialSearch = "", currentUser }) {
                   </label>
 
                   <label>
-                    Độ ưu tiên
+                    Độ ưu tiên {!canAssign && "(Chỉ Admin/Manager)"}
                     <select
+                      disabled={!canAssign}
                       value={normalizeTicketPriority(draft.priority)}
                       onChange={(event) =>
                         setDraft({ ...draft, priority: event.target.value })
@@ -3571,6 +3628,83 @@ function TicketManagement({ initialSearch = "", currentUser }) {
         </div>
       )}
     </div>
+  );
+}
+
+function RoleWorkspaceBanner({ currentUser, onNavigate }) {
+  const userDisplay = getUserDisplay(currentUser);
+  const roleKey = userDisplay.roleKey;
+  const config =
+    roleKey === "admin"
+      ? {
+          tone: "admin",
+          badge: "👑 KHÔNG GIAN QUẢN TRỊ VIÊN (ADMIN)",
+          desc: "Toàn quyền quản trị hệ thống, cấu hình kênh tiếp nhận (Web/Email/Telegram), quản lý thành viên & điều phối ticket.",
+          actions: [
+            {
+              label: "Phân quyền thành viên",
+              onClick: () => onNavigate("Settings", { tab: "team" }),
+            },
+            {
+              label: "Cấu hình kênh hỗ trợ",
+              onClick: () => onNavigate("Settings", { tab: "channels" }),
+            },
+          ],
+        }
+      : roleKey === "manager"
+        ? {
+            tone: "manager",
+            badge: "📊 KHÔNG GIAN QUẢN LÝ CSKH (MANAGER)",
+            desc: "Giám sát chỉ số SLA, theo dõi cảnh báo cảm xúc AI (Priority Bump) và phân công ticket (Thủ công / Round-robin) cho đội ngũ Agent.",
+            actions: [
+              {
+                label: "Điều phối Hộp thư",
+                onClick: () => onNavigate("Unified Inbox"),
+              },
+              {
+                label: "Xem đội ngũ Agent",
+                onClick: () => onNavigate("Settings", { tab: "team" }),
+              },
+            ],
+          }
+        : {
+            tone: "agent",
+            badge: "🎧 BÀN LÀM VIỆC NHÂN VIÊN CSKH (AGENT)",
+            desc: "Tập trung xử lý hội thoại khách hàng, sử dụng AI Auto-Draft Reply và cập nhật trạng thái ticket. (Đã ẩn Báo cáo Quản trị & khóa quyền Phân công).",
+            actions: [
+              {
+                label: "Hộp thư hỗ trợ",
+                onClick: () => onNavigate("Unified Inbox"),
+              },
+              {
+                label: "Hồ sơ cá nhân",
+                onClick: () => onNavigate("Settings", { tab: "profile" }),
+              },
+            ],
+          };
+
+  return (
+    <section
+      className={`role-workspace-banner role-banner-${config.tone}`}
+      aria-label={`Không gian vai trò ${userDisplay.roleLabel}`}
+    >
+      <div className="role-banner-copy">
+        <span className="role-banner-badge">{config.badge}</span>
+        <p>{config.desc}</p>
+      </div>
+      <div className="role-banner-actions">
+        {config.actions.map((action) => (
+          <button
+            key={action.label}
+            type="button"
+            className="role-banner-btn"
+            onClick={action.onClick}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -3964,6 +4098,9 @@ function App() {
         }
 
         setCurrentUser(response.data);
+        if (String(response.data.role || "").toLowerCase() === "agent") {
+          setActive("Unified Inbox");
+        }
       } catch (error) {
         if (cancelled) return;
 
@@ -4103,7 +4240,8 @@ function App() {
           setCurrentUser(user);
           setAuthChecking(false);
           setAuthCheckError("");
-          setActive("Dashboard");
+          const nextRole = String(user?.role || "").toLowerCase();
+          setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
           routeNavigate("/", { replace: true });
         }}
       />
@@ -4206,25 +4344,37 @@ function App() {
             "Tổng quan"
           }
         />
-        {active === "Dashboard" ? (
+        <RoleWorkspaceBanner
+          currentUser={currentUser}
+          onNavigate={navigate}
+        />
+        {active === "Dashboard" && userDisplay.roleKey !== "agent" ? (
           <div className="dashboard-content">
             <div className="welcome-row">
               <div>
                 <div className="eyebrow">
                   <span />
-                  THỨ HAI, 14 THÁNG 10, 2024
+                  {userDisplay.roleKey === "admin"
+                    ? "TRUNG TÂM QUẢN TRỊ HỆ THỐNG · ADMIN"
+                    : "TRUNG TÂM GIÁM SÁT SLA & ĐIỀU PHỐI · MANAGER"}
                 </div>
                 <h1>
                   Chào buổi sáng, {userDisplay.name} <span className="wave">✳</span>
                 </h1>
-                <p>Đây là những gì đang diễn ra với nhóm hỗ trợ của bạn.</p>
+                <p>
+                  {userDisplay.roleKey === "admin"
+                    ? "Tổng quan toàn bộ hệ thống HelpDesk+, kênh tiếp nhận và trạng thái phân quyền."
+                    : "Giám sát tiến độ xử lý SLA, cảm xúc AI và điều phối hàng đợi cho đội ngũ CSKH."}
+                </p>
               </div>
               <button
                 className="primary-button"
                 onClick={() => navigate("Ticket List")}
               >
                 <Plus size={17} />
-                Tạo yêu cầu mới
+                {userDisplay.roleKey === "manager"
+                  ? "Điều phối yêu cầu"
+                  : "Tạo yêu cầu mới"}
               </button>
             </div>
             <section className="metrics-grid" aria-label="Chỉ số tổng quan">
@@ -4264,7 +4414,8 @@ function App() {
               <span>Cập nhật lần cuối: vừa xong</span>
             </footer>
           </div>
-        ) : active === "Unified Inbox" ? (
+        ) : active === "Unified Inbox" ||
+          (active === "Dashboard" && userDisplay.roleKey === "agent") ? (
           <InboxScreen initialQuery={inboxSearch} currentUser={currentUser} />
         ) : active === "Ticket List" ? (
           <TicketManagement initialSearch={ticketSearch} currentUser={currentUser} />
