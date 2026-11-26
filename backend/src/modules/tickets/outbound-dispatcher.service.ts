@@ -90,12 +90,19 @@ export class OutboundDispatcherService {
     let delivery_note: string | undefined;
 
     try {
-      if (channelType === 'email') {
+      if (channelType === 'email' || channelType === 'web') {
+        // Vé từ Email hoặc Web Form đều tự động gửi email phản hồi về cho khách
         delivered = await this.dispatchEmail(ticket, dto.content);
+        delivery_note = delivered
+          ? 'Đã gửi email phản hồi về hòm thư của khách hàng.'
+          : 'Không có địa chỉ email hợp lệ của khách hàng.';
       } else if (channelType === 'telegram') {
         delivered = await this.dispatchTelegram(ticket, dto.content);
+        delivery_note = delivered
+          ? 'Đã gửi phản hồi qua Telegram bot.'
+          : 'Không có telegram_chat_id của khách.';
       } else {
-        // Web form — tin nhắn đã lưu DB, client nhận qua WebSocket
+        // Kênh khác — tin nhắn đã lưu DB, client nhận qua WebSocket
         delivered = true;
         delivery_note = 'Tin nhắn lưu DB; client nhận qua WebSocket.';
       }
@@ -122,9 +129,6 @@ export class OutboundDispatcherService {
   }
 
   private async dispatchEmail(ticket: Ticket, content: string): Promise<boolean> {
-    // Lấy EmailService lúc runtime để tránh circular dependency lúc khởi tạo
-    const emailService = await this.moduleRef.resolve(EmailService);
-
     const customer = ticket.customer as User | null;
     const toEmail =
       (customer as User & { telegram_contact_email?: string | null })
@@ -133,6 +137,20 @@ export class OutboundDispatcherService {
     if (!toEmail) {
       this.logger.warn(
         `[OUTBOUND EMAIL] ticket=${ticket.ticket_code}: không có địa chỉ email khách`,
+      );
+      return false;
+    }
+
+    let emailService: EmailService | null = null;
+    try {
+      emailService = this.moduleRef.get(EmailService, { strict: false });
+    } catch {
+      emailService = null;
+    }
+
+    if (!emailService) {
+      this.logger.warn(
+        `[OUTBOUND EMAIL] ticket=${ticket.ticket_code}: không tìm thấy EmailService`,
       );
       return false;
     }
@@ -146,11 +164,8 @@ export class OutboundDispatcherService {
   }
 
   private async dispatchTelegram(ticket: Ticket, content: string): Promise<boolean> {
-    const token = this.config.get<string>('TELEGRAM_BOT_TOKEN');
+    const token = this.config.get<string>('TELEGRAM_BOT_TOKEN')?.trim();
     if (!token) return false;
-
-    // Lấy TelegramService lúc runtime để tránh circular dependency lúc khởi tạo
-    const telegramService = await this.moduleRef.resolve(TelegramService);
 
     const customer = ticket.customer as User | null;
     const chatId =
@@ -164,11 +179,31 @@ export class OutboundDispatcherService {
       return false;
     }
 
-    await telegramService.sendTelegramMessage(
-      token,
-      parseInt(chatId, 10),
-      `[${ticket.ticket_code}] ${content}`,
-    );
+    let telegramService: TelegramService | null = null;
+    try {
+      telegramService = this.moduleRef.get(TelegramService, { strict: false });
+    } catch {
+      telegramService = null;
+    }
+
+    if (telegramService) {
+      await telegramService.sendTelegramMessage(
+        token,
+        parseInt(chatId, 10),
+        `[${ticket.ticket_code}] ${content}`,
+      );
+    } else {
+      // Fallback trực tiếp gọi Telegram API nếu moduleRef chưa tìm thấy
+      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: parseInt(chatId, 10),
+          text: `[${ticket.ticket_code}] ${content}`,
+        }),
+      });
+    }
+
     return true;
   }
 }

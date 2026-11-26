@@ -212,16 +212,91 @@ function TriageBadge({ ticket }) {
     {ticket.sentimentScore != null && <strong>{ticket.sentimentScore}</strong>}
   </span>;
 }
+function AutoPilotBadge({ ticket }) {
+  if (!ticket.is_auto_resolved) return null;
+  return (
+    <span
+      style={{
+        background: "#dcfce7",
+        color: "#166534",
+        fontSize: 11,
+        fontWeight: 700,
+        padding: "2px 8px",
+        borderRadius: 99,
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
+      }}
+      title="Ticket đã được AI tự động xử lý"
+    >
+       AI Auto-Pilot
+    </span>
+  );
+}
 
-function TriageDetails({ ticket }) {
+
+function TriageDetails({ ticket, onReTriage }) {
+  const [retriaging, setRetriaging] = useState(false);
+
+  const handleReTriage = async () => {
+    if (!ticket?.id) return;
+    try {
+      setRetriaging(true);
+      await ticketService.reTriage(ticket.id);
+      if (onReTriage) onReTriage();
+    } catch (err) {
+      alert("Lỗi khi phân tích AI: " + (err.response?.data?.message || err.message));
+    } finally {
+      setRetriaging(false);
+    }
+  };
+
   return <section className="ticket-detail-panel ai-triage-details" aria-label="Kết quả phân tích AI">
     <h3><Sparkles size={15} /> Kết quả phân tích AI</h3>
-    <TriageBadge ticket={ticket} />
+    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
+      <TriageBadge ticket={ticket} />
+      <AutoPilotBadge ticket={ticket} />
+    </div>
+
+    {(!ticket.sentiment || ticket.aiStatus === "pending") && (
+      <button
+        type="button"
+        onClick={handleReTriage}
+        disabled={retriaging}
+        style={{
+          marginTop: 6,
+          marginBottom: 8,
+          padding: "5px 12px",
+          fontSize: "0.8rem",
+          fontWeight: 600,
+          borderRadius: 6,
+          background: "#6366f1",
+          color: "#fff",
+          border: "none",
+          cursor: "pointer",
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 6,
+        }}
+      >
+        <Sparkles size={13} /> {retriaging ? "Đang phân tích..." : "Kích hoạt AI phân tích lại"}
+      </button>
+    )}
+
     {ticket.aiReason && <p>{ticket.aiReason}</p>}
     {ticket.urgencyScore != null && <p>Mức khẩn cấp AI đánh giá · {ticket.urgencyScore}</p>}
     {ticket.aiKeywords?.length > 0 && <p>Dấu hiệu nhận diện · {ticket.aiKeywords.join(" · ")}</p>}
     {ticket.aiModel && <p className="ai-model-name">Model · {ticket.aiModel}</p>}
     {ticket.isAiBumped && <p className="ai-bump-label">AI đã nâng ưu tiên lên khẩn cấp</p>}
+    {ticket.is_auto_resolved && (
+      <div className="ticket-detail-panel-row">
+        <span>AI Auto-Pilot</span>
+        <strong style={{ color: "#166534" }}>
+             Đã tự động xử lý
+        </strong>
+      </div>
+    )}
+
   </section>;
 }
 
@@ -241,20 +316,61 @@ function InboxScreen({ initialQuery = "", currentUser = null }) {
   const [assignError, setAssignError] = useState("");
   const [ticketStatuses, setTicketStatuses] = useState({});
   const [repliesByTicket, setRepliesByTicket] = useState({});
+  const [conversationMessages, setConversationMessages] = useState([]);
+  const [loadingConversation, setLoadingConversation] = useState(false);
   const [draft, setDraft] = useState("");
   const [aiDraftOpen, setAiDraftOpen] = useState(true);
   const [attachmentName, setAttachmentName] = useState("");
   const attachmentRef = useRef(null);
+  const [sendLoading, setSendLoading] = useState(false);
+  const [sendError, setSendError] = useState("");
   const timelineEndRef = useRef(null);
+
   
   // Check if user is agent (non-admin/manager)
   const isAgent = currentUser?.role === "agent";
 
   useEffect(() => {
+    if (!selectedTicketId) {
+      setConversationMessages([]);
+      return;
+    }
+
+    let isSubscribed = true;
+    let timer = null;
+
+    const fetchMessages = async () => {
+      try {
+        const res = await ticketService.getConversation(selectedTicketId);
+        const msgs = res?.messages || res?.data?.messages || [];
+        if (isSubscribed && msgs.length > 0) {
+          setConversationMessages(msgs);
+        }
+      } catch (err) {
+        console.warn("Lỗi tải lịch sử hội thoại:", err);
+      } finally {
+        if (isSubscribed) {
+          timer = setTimeout(fetchMessages, 3000);
+        }
+      }
+    };
+
+    setLoadingConversation(true);
+    fetchMessages().finally(() => {
+      if (isSubscribed) setLoadingConversation(false);
+    });
+
+    return () => {
+      isSubscribed = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [selectedTicketId]);
+
+  useEffect(() => {
     if (selectedTicketId) {
       timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [selectedTicketId, repliesByTicket]);
+  }, [selectedTicketId, conversationMessages.length, repliesByTicket]);
 
   useEffect(() => setQuery(initialQuery), [initialQuery]);
 
@@ -309,12 +425,15 @@ function InboxScreen({ initialQuery = "", currentUser = null }) {
                       ? "sky"
                       : "teal",
                 priority: rt.is_urgent_bumped
-                  ? "🔥 AI Urgent (Priority Bump)"
+                  ? " AI Urgent (Priority Bump)"
                   : rt.priority === "urgent"
                     ? "Khẩn cấp"
                     : rt.priority === "high"
                       ? "High"
                       : "Normal",
+                  is_auto_resolved: rt.is_auto_resolved ?? false,
+                  auto_pilot_action: rt.auto_pilot_action ?? null,
+
                 priorityTone:
                   rt.is_urgent_bumped || rt.priority === "urgent"
                     ? "urgent"
@@ -362,16 +481,73 @@ setFeedState("ready");
     return matchesQuery && matchesFilter;
   });
 
-  const sendReply = (event) => {
+  const sendReply = async (event) => {
     event.preventDefault();
-    if (!draft.trim()) return;
-    setRepliesByTicket((current) => ({
-      ...current,
-      [selectedTicketId]: [...(current[selectedTicketId] ?? []), draft.trim()],
-    }));
-    setDraft("");
-    setAttachmentName("");
+    if (!draft.trim() || !selectedTicketId) return;
+
+    setSendLoading(true);
+    setSendError("");
+
+    try {
+      // Gọi API thật — gửi ra Email/Telegram/Web
+      await ticketService.sendReply(
+        selectedTicketId,
+        draft.trim(),
+        false  // is_ai_draft = false khi agent tự gõ
+      );
+
+      // Cập nhật ngay tin nhắn từ Database để hiển thị realtime
+      try {
+        const res = await ticketService.getConversation(selectedTicketId);
+        const msgs = res?.messages || res?.data?.messages || [];
+        if (msgs.length > 0) {
+          setConversationMessages(msgs);
+        } else {
+          setConversationMessages((prev) => [
+            ...prev,
+            {
+              message_id: `temp-${Date.now()}`,
+              sender_type: "agent",
+              sender_name: currentUser?.full_name || "Nhân viên CSKH",
+              content: draft.trim(),
+              created_at: new Date().toISOString(),
+            },
+          ]);
+        }
+      } catch {
+        setConversationMessages((prev) => [
+          ...prev,
+          {
+            message_id: `temp-${Date.now()}`,
+            sender_type: "agent",
+            sender_name: currentUser?.full_name || "Nhân viên CSKH",
+            content: draft.trim(),
+            created_at: new Date().toISOString(),
+          },
+        ]);
+      }
+
+      setRepliesByTicket((current) => ({
+        ...current,
+        [selectedTicketId]: [
+          ...(current[selectedTicketId] ?? []),
+          draft.trim(),
+        ],
+      }));
+
+      setDraft("");
+      setAttachmentName("");
+    } catch (error) {
+      setSendError(
+        error.response?.data?.message ||
+        error.message ||
+        "Gửi phản hồi thất bại. Vui lòng kiểm tra lại quyền hạn hoặc kết nối."
+      );
+    } finally {
+      setSendLoading(false);
+    }
   };
+
   /**
  * Task 4.7 - Mở cửa sổ phân công Ticket cho Agent.
  * - Kiểm tra quyền (chỉ admin/manager được phép)
@@ -827,68 +1003,127 @@ setFeedState("ready");
                 <div className="timeline-date">
                   <span /> {formatDateHeader(selectedTicket.created_at)} <span />
                 </div>
-                <article className="customer-message">
-                  <Avatar initials={selectedTicket.initials} color="peach" />
-                  <div className="customer-message-content">
-                    <div className="customer-message-meta">
-                      <strong>{selectedTicket.customer}</strong>
-                      <time>{formatClockTime(selectedTicket.created_at)} · {selectedTicket.channel}</time>
-                    </div>
-                    <div className="customer-message-bubble">
-                      <p>
-                        {selectedTicket.message ||
-                          selectedTicket.preview ||
-                          selectedTicket.subject ||
-                          "Khách hàng không để lại nội dung chi tiết."}
-                      </p>
-                      {selectedTicket.attachment && (
-                        <div
-                          className="customer-attachment-card"
-                          aria-label="Tệp đính kèm của khách hàng"
-                        >
-                          <div className="customer-attachment-head">
-                            <Paperclip size={14} />
-                            <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
+                {conversationMessages.length > 0 ? (
+                  conversationMessages.map((msg, idx) => {
+                    const isCustomer = msg.sender_type === "customer";
+                    if (isCustomer) {
+                      return (
+                        <article className="customer-message" key={msg.message_id || `msg-${idx}`}>
+                          <Avatar initials={selectedTicket.initials} color="peach" />
+                          <div className="customer-message-content">
+                            <div className="customer-message-meta">
+                              <strong>{msg.sender_name || selectedTicket.customer}</strong>
+                              <time>{formatClockTime(msg.created_at)} · {selectedTicket.channel}</time>
+                            </div>
+                            <div className="customer-message-bubble">
+                              <p>{msg.content}</p>
+                              {msg.attachments && (
+                                <div className="customer-attachment-card" aria-label="Tệp đính kèm của khách hàng">
+                                  <div className="customer-attachment-head">
+                                    <Paperclip size={14} />
+                                    <span>TỆP ĐÍNH KÈM</span>
+                                  </div>
+                                  <div className="customer-attachment-file-wrap">
+                                    <FileText size={18} />
+                                    <span>{typeof msg.attachments === "string" ? msg.attachments : JSON.stringify(msg.attachments)}</span>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                            <span className="customer-message-time">{formatClockTime(msg.created_at)}</span>
                           </div>
-                          {selectedTicket.attachment.startsWith("data:image/") ||
-                          /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(selectedTicket.attachment) ||
-                          (selectedTicket.attachment.startsWith("http") && !selectedTicket.attachment.endsWith(".pdf")) ? (
-                            <a
-                              href={selectedTicket.attachment}
-                              target="_blank"
-                              rel="noreferrer"
-                              title="Bấm để xem ảnh kích thước gốc"
-                              className="customer-attachment-img-wrap"
+                        </article>
+                      );
+                    } else {
+                      const isAutoPilot = msg.is_ai_draft || msg.content?.includes("🤖") || msg.content?.includes("Auto-Pilot");
+                      return (
+                        <article
+                          className={`agent-message ${isAutoPilot ? "ai-autopilot-msg" : ""}`}
+                          key={msg.message_id || `msg-${idx}`}
+                        >
+                          <div className="agent-message-bubble" style={isAutoPilot ? { borderLeft: "3px solid #6366f1" } : {}}>
+                            {isAutoPilot ? (
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4, color: "#6366f1", fontWeight: 600, fontSize: "0.82rem" }}>
+                                <Sparkles size={14} /> AI Auto-Pilot (Phản hồi tự động)
+                              </div>
+                            ) : (
+                              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4, color: "#10b981", fontWeight: 600, fontSize: "0.82rem" }}>
+                                <span>{msg.sender_name || "Nhân viên CSKH"}</span>
+                              </div>
+                            )}
+                            <p>{msg.content}</p>
+                            <time>{formatClockTime(msg.created_at)} · {isAutoPilot ? "AI Auto-Pilot" : "Đã gửi"}</time>
+                          </div>
+                        </article>
+                      );
+                    }
+                  })
+                ) : (
+                  <>
+                    <article className="customer-message">
+                      <Avatar initials={selectedTicket.initials} color="peach" />
+                      <div className="customer-message-content">
+                        <div className="customer-message-meta">
+                          <strong>{selectedTicket.customer}</strong>
+                          <time>{formatClockTime(selectedTicket.created_at)} · {selectedTicket.channel}</time>
+                        </div>
+                        <div className="customer-message-bubble">
+                          <p>
+                            {selectedTicket.message ||
+                              selectedTicket.preview ||
+                              selectedTicket.subject ||
+                              "Khách hàng không để lại nội dung chi tiết."}
+                          </p>
+                          {selectedTicket.attachment && (
+                            <div
+                              className="customer-attachment-card"
+                              aria-label="Tệp đính kèm của khách hàng"
                             >
-                              <img
-                                src={selectedTicket.attachment}
-                                alt="Ảnh đính kèm"
-                                className="customer-attachment-img"
-                              />
-                            </a>
-                          ) : (
-                            <div className="customer-attachment-file-wrap">
-                              <FileText size={18} />
-                              <span>{selectedTicket.attachment}</span>
+                              <div className="customer-attachment-head">
+                                <Paperclip size={14} />
+                                <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
+                              </div>
+                              {selectedTicket.attachment.startsWith("data:image/") ||
+                              /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(selectedTicket.attachment) ||
+                              (selectedTicket.attachment.startsWith("http") && !selectedTicket.attachment.endsWith(".pdf")) ? (
+                                <a
+                                  href={selectedTicket.attachment}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Bấm để xem ảnh kích thước gốc"
+                                  className="customer-attachment-img-wrap"
+                                >
+                                  <img
+                                    src={selectedTicket.attachment}
+                                    alt="Ảnh đính kèm"
+                                    className="customer-attachment-img"
+                                  />
+                                </a>
+                              ) : (
+                                <div className="customer-attachment-file-wrap">
+                                  <FileText size={18} />
+                                  <span>{selectedTicket.attachment}</span>
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
-                      )}
-                    </div>
-                    <span className="customer-message-time">{formatClockTime(selectedTicket.created_at)}</span>
-                  </div>
-                </article>
-                {(repliesByTicket[selectedTicket.id] ?? []).map((reply, index) => (
-                  <article
-                    className="agent-message"
-                    key={`${selectedTicket.id}-reply-${index}`}
-                  >
-                    <div className="agent-message-bubble">
-                      <p>{reply}</p>
-                      <time>Vừa xong · Đã gửi</time>
-                    </div>
-                  </article>
-                ))}
+                        <span className="customer-message-time">{formatClockTime(selectedTicket.created_at)}</span>
+                      </div>
+                    </article>
+                    {(repliesByTicket[selectedTicket.id] ?? []).map((reply, index) => (
+                      <article
+                        className="agent-message"
+                        key={`${selectedTicket.id}-reply-${index}`}
+                      >
+                        <div className="agent-message-bubble">
+                          <p>{reply}</p>
+                          <time>Vừa xong · Đã gửi</time>
+                        </div>
+                      </article>
+                    ))}
+                  </>
+                )}
                 <div className="timeline-system-note" role="status">
                   <Sparkles size={14} /><TriageBadge ticket={selectedTicket} />
                   {selectedTicket.isAiBumped && " · AI đã nâng ưu tiên lên khẩn cấp"}
@@ -902,8 +1137,8 @@ setFeedState("ready");
                         : `Vé được tạo ${formatRelativeTime(selectedTicket.created_at)}`}
                     </strong>
                     <small>
-                      {(repliesByTicket[selectedTicket.id] ?? []).length > 0
-                        ? "Đã có phản hồi từ nhân viên CSKH"
+                      {(conversationMessages.some(m => m.sender_type === "agent") || (repliesByTicket[selectedTicket.id] ?? []).length > 0)
+                        ? "Đã có phản hồi"
                         : "Khách hàng đang chờ phản hồi đầu tiên"}
                     </small>
                   </span>
@@ -994,12 +1229,17 @@ setFeedState("ready");
                     <button
                       type="submit"
                       className="unified-send-button"
-                      disabled={!draft.trim()}
+                      disabled={!draft.trim() || sendLoading}
                     >
-                      <span>Send Reply</span>
+                      <span>{sendLoading ? "Đang gửi..." : "Send Reply"}</span>
                       <Send size={15} />
                     </button>
                   </div>
+                  {sendError && (
+                    <div style={{ color: "#ef4444", fontSize: "0.85rem", marginTop: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
+                      ⚠️ {sendError}
+                    </div>
+                  )}
                 </form>
               </div>
             </div>

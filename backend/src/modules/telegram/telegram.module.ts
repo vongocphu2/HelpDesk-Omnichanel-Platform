@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 
 import { TicketsModule } from '../tickets/tickets.module.js';
@@ -8,7 +8,7 @@ import { TelegramService } from './telegram.service.js';
 @Module({
   imports: [
     ConfigModule,
-    TicketsModule,
+    forwardRef(() => TicketsModule),
   ],
   controllers: [TelegramController],
   providers: [TelegramService],

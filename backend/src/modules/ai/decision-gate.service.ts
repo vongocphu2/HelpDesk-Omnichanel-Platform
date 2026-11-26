@@ -1,0 +1,202 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { Ticket } from '../../database/entities/index.js';
+import { AutoPilotService } from './auto-pilot.service.js';
+import { TriageError } from './triage-result.js';
+
+export interface DecisionResult {
+  ticket_id: string;
+  ticket_code: string;
+  action: 'auto_resolved' | 'escalated_to_agent';
+  category: string;
+  confidence_score: number;
+  draft_reply: string;
+  reason: string;
+}
+
+@Injectable()
+export class DecisionGateService {
+  private readonly logger = new Logger(DecisionGateService.name);
+
+  constructor(
+    @InjectRepository(Ticket)
+    private readonly ticketRepo: Repository<Ticket>,
+    private readonly autoPilot: AutoPilotService,
+    private readonly moduleRef: ModuleRef,
+  ) {}
+
+  /**
+   * Điểm vào chính của AI Auto-Pilot.
+   * Gọi sau khi ticket được tạo xong.
+   */
+  async process(ticketId: string): Promise<DecisionResult> {
+    // 1. Lấy ticket + tin nhắn đầu tiên
+    // Hỗ trợ cả UUID và ticket_code (TK-xxxx)
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(ticketId);
+    
+    const ticket = await this.ticketRepo.findOne({
+      where: isUuid 
+        ? { ticket_id: ticketId }
+        : { ticket_code: ticketId },
+      relations: { messages: true, channel: true, customer: true },
+    });
+
+    if (!ticket) {
+      throw new TriageError('TICKET_NOT_FOUND', false);
+    }
+
+    const firstMessage = ticket.messages
+      ?.filter((m) => m.sender_type === 'customer')
+      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())[0];
+
+    if (!firstMessage) {
+      throw new TriageError('NO_CUSTOMER_MESSAGE', false);
+    }
+
+    // 2. Gọi AutoPilotService phân tích
+    const result = await this.autoPilot.analyze(
+      ticketId,
+      ticket.subject,
+      firstMessage.content,
+    );
+    const isMediumOrBelow = ['low', 'medium'].includes(ticket.priority);
+
+    // 3. Decision Gate
+    const shouldAutoResolve =
+      result.can_auto_resolve === true &&
+      result.confidence_score >= 0.85 &&
+      result.sentiment !== 'frustrated' &&
+      result.is_urgent !== true;
+
+    if (shouldAutoResolve) {
+      return await this.executeAutoPilot(ticket, result);
+    } else {
+      return await this.escalateToAgent(ticket, result);
+    }
+  }
+
+  /**
+   * AUTO-PILOT: Tự động trả lời & đóng ticket
+   */
+  private async executeAutoPilot(
+    ticket: Ticket,
+    result: Awaited<ReturnType<AutoPilotService['analyze']>>,
+  ): Promise<DecisionResult> {
+    // Lazy load để tránh circular dependency
+    const { OutboundDispatcherService } = await import(
+      '../tickets/outbound-dispatcher.service.js'
+    );
+    const dispatcher = this.moduleRef.get(OutboundDispatcherService, {
+      strict: false,
+    });
+
+    // Gửi phản hồi tự động ra kênh thật
+    // Dùng assigned_agent_id hoặc null (tránh truyền customer_id vì vi phạm FK vào bảng users)
+    const senderId = ticket.assigned_agent_id ?? null;
+    await dispatcher.sendReply(
+      ticket.ticket_id,
+      senderId as any,
+      {
+        content: result.draft_reply,
+        is_ai_draft: true,
+      },
+    );
+
+    // Cập nhật ticket: resolved + ai_status = 'completed'
+    await this.ticketRepo.update(ticket.ticket_id, {
+      status: 'resolved',
+      ai_status: 'completed',
+      ai_reason: `[AUTO-PILOT] ${result.reason}`,
+      sentiment_label: result.sentiment as any,
+      sentiment_score: result.confidence_score,
+      is_auto_resolved: true,
+      auto_pilot_action: 'auto_resolved',
+    });
+
+    // Phát WebSocket cập nhật realtime cho Frontend
+    try {
+      const { TicketsGateway } = await import(
+        '../tickets/tickets.gateway.js'
+      );
+      const gateway = this.moduleRef.get(TicketsGateway, { strict: false });
+      gateway?.emitTicketUpdated({
+        ticket_id: ticket.ticket_id,
+        ticket_code: ticket.ticket_code,
+        status: 'resolved',
+      });
+    } catch {
+      // Bỏ qua lỗi websocket nếu có
+    }
+
+    this.logger.log(
+      `[AUTO-PILOT ] ticket=${ticket.ticket_code}; ` +
+      `confidence=${result.confidence_score}; ` +
+      `category=${result.category}`
+    );
+
+    return {
+      ticket_id: ticket.ticket_id,
+      ticket_code: ticket.ticket_code,
+      action: 'auto_resolved',
+      category: result.category,
+      confidence_score: result.confidence_score,
+      draft_reply: result.draft_reply,
+      reason: result.reason,
+    };
+  }
+
+  /**
+   * COPILOT: Lưu draft và giữ ticket cho agent xử lý
+   */
+  private async escalateToAgent(
+    ticket: Ticket,
+    result: Awaited<ReturnType<AutoPilotService['analyze']>>,
+  ): Promise<DecisionResult> {
+    const isUrgent = result.is_urgent || result.sentiment === 'frustrated';
+    // Cập nhật sentiment + ai_status = 'completed'
+    await this.ticketRepo.update(ticket.ticket_id, {
+      ai_status: 'completed',
+      sentiment_label: result.sentiment as any,
+      sentiment_score: result.confidence_score,
+      urgency_score: result.is_urgent ? 0.9 : 0.2,
+      ai_reason: `[COPILOT] ${result.reason}`,
+      priority: isUrgent ? 'urgent' : ticket.priority,
+      is_urgent_bumped: isUrgent,
+      ai_draft_reply: result.draft_reply,
+      auto_pilot_action: 'escalated_to_agent',
+    });
+
+    try {
+      const { TicketsGateway } = await import(
+        '../tickets/tickets.gateway.js'
+      );
+      const gateway = this.moduleRef.get(TicketsGateway, { strict: false });
+      gateway?.emitTicketUpdated({
+        ticket_id: ticket.ticket_id,
+        ticket_code: ticket.ticket_code,
+        priority: isUrgent ? 'urgent' : ticket.priority,
+        is_urgent_bumped: isUrgent,
+      });
+    } catch {
+      // Bỏ qua lỗi websocket
+    }
+
+    this.logger.log(
+      `[COPILOT ] ticket=${ticket.ticket_code}; ` +
+      `sentiment=${result.sentiment}; ` +
+      `is_urgent=${result.is_urgent}`
+    );
+
+    return {
+      ticket_id: ticket.ticket_id,
+      ticket_code: ticket.ticket_code,
+      action: 'escalated_to_agent',
+      category: result.category,
+      confidence_score: result.confidence_score,
+      draft_reply: result.draft_reply,
+      reason: result.reason,
+    };
+  }
+}

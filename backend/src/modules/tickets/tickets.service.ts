@@ -3,7 +3,9 @@ import {Injectable,NotFoundException,ConflictException,Logger,BadRequestExceptio
 import { RoundRobinAssignmentService } from './round-robin-assignment.service.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
-
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import { AI_QUEUE_NAME, AI_JOB_TRIAGE } from '../ai/ai.constants.js';
 import {
   Ticket,
   User,
@@ -41,6 +43,7 @@ export class TicketsService {
     @InjectRepository(TicketStatusHistory)
     private readonly statusHistoryRepo: Repository<TicketStatusHistory>,
     private readonly roundRobinService: RoundRobinAssignmentService,
+    @InjectQueue(AI_QUEUE_NAME) private readonly aiQueue: Queue,
   ) { }
   /**
  * Task 4.7 - Lấy danh sách Agent đang hoạt động.
@@ -324,8 +327,36 @@ export class TicketsService {
     );
 
     // 7. Đọc lại Ticket bằng Repository cùng transaction
-    return this.findById(savedTicket.ticket_id, manager);
+    const finalTicket = await this.findById(savedTicket.ticket_id, manager);
+
+    // 8. Task 6.2: Đẩy ticket vào BullMQ Queue để AI xử lý bất đồng bộ
+    // Thay thế setImmediate() — job được lưu trong Redis, có retry tự động
+    try {
+      await this.aiQueue.add(
+        AI_JOB_TRIAGE,
+        {
+          ticketId: savedTicket.ticket_id,
+          ticketCode: savedTicket.ticket_code,
+        },
+        {
+          jobId: `ai-triage-${savedTicket.ticket_id}`,
+          delay: 1000,
+        },
+      );
+      this.logger.log(
+        `[QUEUE]  Enqueued ticket ${savedTicket.ticket_code} vào BullMQ`,
+      );
+    } catch (err: any) {
+      // Queue lỗi không ảnh hưởng việc tạo ticket — ticket vẫn được trả về cho khách
+      this.logger.warn(
+        `[QUEUE]  Không thể enqueue AI job cho ${savedTicket.ticket_code}: ${err?.message ?? err}`,
+      );
+    }
+
+    return finalTicket;
   }
+
+  
 
   /**
    * TASK 2.2 - Danh sách Ticket có lọc và phân trang.

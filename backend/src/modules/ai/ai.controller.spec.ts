@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { ConfigService } from '@nestjs/config';
 import { AiController } from './ai.controller.js';
 import { TriageProviderService } from './triage-provider.service.js';
+import { SmartReplyService } from './smart-reply.service.js';
+import { DecisionGateService } from './decision-gate.service.js';
 
 describe('AI readiness endpoint', () => {
   it('reports configuration without disclosing the key or calling OpenAI', () => {
@@ -17,6 +19,8 @@ describe('AI readiness endpoint', () => {
     const controller = new AiController(
       new TriageProviderService(config),
       config,
+      {} as SmartReplyService,
+      {} as DecisionGateService,
     );
     const status = controller.status();
     expect(status.ready).toBe(true);

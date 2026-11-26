@@ -65,7 +65,6 @@ function setup() {
   const service = new SmartReplyService(
     ticketRepo as never,
     messageRepo as never,
-    provider as never,
     config as never,
   );
 

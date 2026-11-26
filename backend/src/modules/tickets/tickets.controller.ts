@@ -22,6 +22,7 @@ import {
   ApiBearerAuth,
 } from '@nestjs/swagger';
 //Service xử lý nghiệp vụ Ticket
+import { ModuleRef } from '@nestjs/core';
 import { TicketsService } from './tickets.service.js';
 //DTO kiểm tra dữ liệu đầu vào của các API Ticket
 import { CreateTicketDto } from './dto/create-ticket.dto.js';
@@ -59,6 +60,7 @@ export class TicketsController {
         private readonly ticketsService: TicketsService,
         private readonly smartReplyService: SmartReplyService,
         private readonly outboundDispatcher: OutboundDispatcherService,
+        private readonly moduleRef: ModuleRef,
     ) { }
 
     @Post()
@@ -264,6 +266,23 @@ export class TicketsController {
         return {
             statusCode: HttpStatus.OK,
             message: 'Tạo gợi ý câu trả lời AI thành công',
+            data: result,
+        };
+    }
+
+    @Post(':id/re-triage')
+    @ApiBearerAuth()
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles('admin', 'manager', 'agent')
+    @ApiOperation({ summary: 'Kích hoạt lại AI phân tích cảm xúc & độ khẩn cấp (Task 2.4 / Sprint 5)' })
+    async reTriageTicket(@Param('id') id: string) {
+        const { DecisionGateService } = await import('../ai/decision-gate.service.js');
+        const decisionGate = this.moduleRef.get(DecisionGateService, { strict: false });
+        const ticket = await this.ticketsService.findById(id);
+        const result = await decisionGate.process(ticket.ticket_id);
+        return {
+            statusCode: HttpStatus.OK,
+            message: 'Phân tích AI thành công',
             data: result,
         };
     }

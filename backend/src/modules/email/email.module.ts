@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { EmailService } from './email.service.js';
 import { EmailController } from './email.controller.js';
@@ -10,7 +10,7 @@ import { AuthModule } from '../auth/auth.module.js';
   imports: [
     AuthModule,
     ConfigModule,
-    TicketsModule,
+    forwardRef(() => TicketsModule),
     TypeOrmModule.forFeature([EmailProcessedMessage]),
   ],
   providers: [EmailService],

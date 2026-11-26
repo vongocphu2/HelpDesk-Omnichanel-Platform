@@ -26,7 +26,6 @@ export class SmartReplyService {
     private readonly ticketRepo: Repository<Ticket>,
     @InjectRepository(TicketMessage)
     private readonly messageRepo: Repository<TicketMessage>,
-    private readonly provider: TriageProviderService,
     private readonly config: ConfigService,
   ) {
     this.gemini = new GeminiTriageService(config);

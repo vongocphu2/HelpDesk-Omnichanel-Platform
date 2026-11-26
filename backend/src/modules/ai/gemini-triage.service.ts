@@ -16,7 +16,7 @@ export class GeminiTriageService {
   constructor(private readonly config: ConfigService) {}
 
   get model(): string {
-    return this.config.get<string>('ai.model') || '';
+    return (this.config.get<string>('ai.model') || '').trim();
   }
   get timeoutMs(): number {
     return this.config.get<number>('ai.timeoutMs') || 60000;
@@ -56,6 +56,7 @@ export class GeminiTriageService {
     try {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${this.model}:generateContent`,
+
         {
           method: 'POST',
           headers: {

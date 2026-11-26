@@ -43,7 +43,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    const token = this.configService.get<string>('TELEGRAM_BOT_TOKEN');
+    const token = this.configService.get<string>('TELEGRAM_BOT_TOKEN')?.trim();
     const mode = this.configService.get<string>('TELEGRAM_MODE') || 'polling';
 
     if (!token) {

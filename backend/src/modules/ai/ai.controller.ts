@@ -1,4 +1,4 @@
-import { Controller, Get, UseGuards } from '@nestjs/common';
+import { Controller, Get, Param, UseGuards, Post } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TriageProviderService } from './triage-provider.service.js';
 import { SENTIMENT_LABELS } from './triage-result.js';
@@ -6,15 +6,18 @@ import { ApiBearerAuth } from '@nestjs/swagger';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { RolesGuard } from '../auth/roles.guard.js';
 import { Roles } from '../auth/roles.decorator.js';
-
-@Controller('ai/triage')
+import { SmartReplyService } from './smart-reply.service.js';
+import { DecisionGateService } from './decision-gate.service.js';
+@Controller('ai')
 export class AiController {
   constructor(
     private readonly provider: TriageProviderService,
     private readonly config: ConfigService,
+    private readonly smartReply: SmartReplyService,
+    private readonly decisionGate: DecisionGateService,
   ) { }
 
-  @Get('status')
+  @Get('triage/status')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('admin')
   @ApiBearerAuth()
@@ -32,4 +35,27 @@ export class AiController {
       urgency_threshold: this.config.get<number>('ai.urgencyThreshold') ?? 0.8,
     };
   }
+
+  @Get('smart-reply/:ticketId')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles('agent', 'admin', 'manager')
+  @ApiBearerAuth()
+  async generateSmartReply(@Param('ticketId') ticketId: string) {
+    return this.smartReply.generateDraft(ticketId);
+  }
+  @Post('auto-pilot/:ticketId')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles('admin', 'manager')
+  @ApiBearerAuth()
+  async runAutoPilot(@Param('ticketId') ticketId: string) {
+    const result = await this.decisionGate.process(ticketId);
+    return {
+      statusCode: 200,
+      message: result.action === 'auto_resolved'
+        ? ' AI Auto-Pilot đã tự động xử lý ticket'
+       : ' AI Copilot đã phân tích và chuyển cho Agent',
+      data: result,
+    };
+  }
+
 }

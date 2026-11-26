@@ -82,6 +82,16 @@ export class Ticket {
 
     @Column({ type: 'timestamp', nullable: true })
     closed_at: Date | null;
+    // === CÁC TRƯỜNG PHỤC VỤ AI AUTO-PILOT ===
+    @Column({ type: 'boolean', default: false })
+    is_auto_resolved: boolean;
+
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    auto_pilot_action: string | null; // 'auto_resolved' | 'escalated_to_agent' | null
+
+    @Column({ type: 'text', nullable: true })
+    ai_draft_reply: string | null;
+
 
     @ManyToOne(() => User, (user) => user.created_tickets, { onDelete: 'RESTRICT' })
     @JoinColumn({ name: 'customer_id' })

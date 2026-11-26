@@ -137,6 +137,56 @@ export const ticketService = {
         const response = await api.get('/tickets/agents');
         return response.data?.data ?? response.data ?? [];
     },
+
+    /**
+     * Sprint 5.4 - Gửi phản hồi từ Agent ra kênh thật (Email/Telegram/Web).
+     * Endpoint: POST /api/v1/tickets/:id/reply
+     * @param {string} ticketId - UUID hoặc mã Ticket (TK-xxxx)
+     * @param {string} content - Nội dung phản hồi
+     * @param {boolean} isAiDraft - Có phải AI draft không
+     */
+    async sendReply(ticketId, content, isAiDraft = false) {
+        if (!ticketId) throw new Error('Thiếu mã Ticket');
+        if (!content?.trim()) throw new Error('Nội dung phản hồi không được để trống');
+
+        const response = await api.post(
+            `/tickets/${encodeURIComponent(ticketId)}/reply`,
+            {
+                content: content.trim(),
+                is_ai_draft: isAiDraft,
+            }
+        );
+
+        return response.data || response;
+    },
+
+    /**
+     * Sprint 5.1 - Lấy lịch sử hội thoại của Ticket (phân trang).
+     * Endpoint: GET /api/v1/tickets/:id/conversation
+     * @param {string} ticketId - UUID hoặc mã Ticket
+     * @param {number} page - Trang (mặc định 1)
+     * @param {number} limit - Số tin nhắn mỗi trang (mặc định 20)
+     */
+    async getConversation(ticketId, page = 1, limit = 20) {
+        if (!ticketId) throw new Error('Thiếu mã Ticket');
+
+        const response = await api.get(
+            `/tickets/${encodeURIComponent(ticketId)}/conversation`,
+            { params: { page, limit } }
+        );
+
+        return response.data?.data ?? response.data ?? null;
+    },
+
+    /**
+     * Kích hoạt lại AI phân tích cảm xúc & độ khẩn cấp cho Ticket.
+     * Endpoint: POST /api/v1/tickets/:id/re-triage
+     */
+    async reTriage(ticketId) {
+        if (!ticketId) throw new Error('Thiếu mã Ticket');
+        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/re-triage`);
+        return response.data || response;
+    },
     };
     
 

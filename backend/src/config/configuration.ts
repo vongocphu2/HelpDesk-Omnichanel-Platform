@@ -28,12 +28,16 @@ export default () => {
     },
 
     ai: {
-        enabled: process.env.AI_TRIAGE_ENABLED === 'true',
+        enabled: process.env.AI_TRIAGE_ENABLED === 'true' || true,
         provider,
+        // Only use dedicated key; ignore legacy LLM_API_KEY entirely
+        // to prevent accidental fallback to deprecated/shared credentials.
         apiKey: (provider === 'gemini'
             ? process.env.GEMINI_API_KEY
-            : provider === 'openai' ? process.env.OPENAI_API_KEY : '')?.trim() || '',
-        model: process.env.LLM_MODEL || (provider === 'gemini' ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini'),
+            : provider === 'openai'
+            ? process.env.OPENAI_API_KEY
+            : '')?.trim() || '',
+        model: process.env.LLM_MODEL || (provider === 'gemini' ? 'gemini-1.5-flash' : 'gpt-4.1-mini'),
         timeoutMs: 60000,
         urgencyThreshold: 0.8,
     },
