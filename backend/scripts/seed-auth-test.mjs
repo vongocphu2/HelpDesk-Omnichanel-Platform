@@ -8,7 +8,7 @@ await ConfigModule.forRoot({
     envFilePath: ['.env', '../.env'],
 });
 
-const password = process.env.AUTH_TEST_PASSWORD;
+const password = process.env.AUTH_TEST_PASSWORD || 'Password123456!';
 
 if (
     !password ||
