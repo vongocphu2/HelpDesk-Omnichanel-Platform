@@ -78,6 +78,7 @@ describe('TicketTriageService', () => {
       messages as unknown as Repository<TicketMessage>,
       openai as unknown as TriageProviderService,
       { get: () => 0.8 } as unknown as ConfigService,
+      {} as never,
     );
   });
 

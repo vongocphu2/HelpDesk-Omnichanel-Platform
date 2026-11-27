@@ -1,5 +1,8 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import { AI_QUEUE_NAME, AI_JOB_TRIAGE } from './ai.constants.js';
 import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
@@ -27,6 +30,7 @@ export class TicketTriageService implements OnModuleInit {
     private readonly messages: Repository<TicketMessage>,
     private readonly provider: TriageProviderService,
     private readonly config: ConfigService,
+    @InjectQueue(AI_QUEUE_NAME) private readonly queue: Queue,
   ) {}
 
   onModuleInit(): void {
@@ -37,7 +41,6 @@ export class TicketTriageService implements OnModuleInit {
     );
   }
 
-  // Sprint 3: durable database polling. BullMQ integration remains Sprint 6.
   // Reads only committed tickets; never holds an intake transaction while calling AI.
   @Interval(5000)
   async processPendingTickets(): Promise<void> {
@@ -51,6 +54,27 @@ export class TicketTriageService implements OnModuleInit {
       return;
     this.running = true;
     try {
+      if (this.config.get<string>('ai.provider') === 'gemini') {
+        // The committed ticket is the durable intake record, including when Redis was offline.
+        const pending: ClaimedTicket[] = await this.dataSource.query(`
+          SELECT t.ticket_id, t.ticket_code FROM tickets t
+          WHERE t.ai_status = 'pending' AND t.status NOT IN ('resolved', 'closed')
+            AND t.auto_pilot_action IS NULL
+            AND (t.ai_next_attempt_at IS NULL OR t.ai_next_attempt_at <= now())
+            AND EXISTS (SELECT 1 FROM ticket_messages m
+              WHERE m.ticket_id = t.ticket_id AND m.sender_type = 'customer')
+          ORDER BY t.ai_next_attempt_at NULLS FIRST, t.created_at, t.ticket_id LIMIT 20
+        `);
+        for (const ticket of pending) {
+          await this.queue.add(AI_JOB_TRIAGE, { ticketId: ticket.ticket_id, ticketCode: ticket.ticket_code }, {
+            jobId: `ai-triage-${ticket.ticket_id}`,
+          });
+          await this.tickets.update({ ticket_id: ticket.ticket_id, ai_status: 'pending' }, {
+            ai_next_attempt_at: new Date(Date.now() + 60000),
+          });
+        }
+        return;
+      }
       // Recover a process crash during the final attempt instead of leaving it stuck.
       await this.dataSource.query(`
         UPDATE tickets SET ai_status = 'failed', ai_error = 'AI_WORKER_INTERRUPTED',

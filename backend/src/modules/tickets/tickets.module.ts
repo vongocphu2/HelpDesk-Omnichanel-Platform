@@ -12,13 +12,10 @@ import { AuthModule } from '../auth/auth.module.js';
 import { AiModule } from '../ai/ai.module.js';
 import { TelegramModule } from '../telegram/telegram.module.js';
 import { EmailModule } from '../email/email.module.js';
-import { BullModule } from '@nestjs/bullmq';
-import { AI_QUEUE_NAME } from '../ai/ai.constants.js';
 @Module({
     imports: [
         AuthModule,
         forwardRef(() => AiModule),
-        BullModule.registerQueue({ name: AI_QUEUE_NAME }),
         forwardRef(() => TelegramModule),
         forwardRef(() => EmailModule),
         TypeOrmModule.forFeature([

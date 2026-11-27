@@ -45,7 +45,7 @@ export class OutboundDispatcherService {
    */
   async sendReply(
     ticketIdentifier: string,
-    agentId: string,
+    agentId: string | null,
     dto: SendReplyDto,
   ): Promise<SendReplyResult> {
     const isUuid =
@@ -186,24 +186,7 @@ export class OutboundDispatcherService {
       telegramService = null;
     }
 
-    if (telegramService) {
-      await telegramService.sendTelegramMessage(
-        token,
-        parseInt(chatId, 10),
-        `[${ticket.ticket_code}] ${content}`,
-      );
-    } else {
-      // Fallback trực tiếp gọi Telegram API nếu moduleRef chưa tìm thấy
-      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: parseInt(chatId, 10),
-          text: `[${ticket.ticket_code}] ${content}`,
-        }),
-      });
-    }
-
-    return true;
+    if (!telegramService) return false;
+    return telegramService.sendTelegramMessage(token, Number(chatId), `[${ticket.ticket_code}] ${content}`);
   }
 }

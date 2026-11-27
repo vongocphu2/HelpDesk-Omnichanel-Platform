@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 // Task 4.4 - Migration lưu trạng thái Round-robin
 import { AddRoundRobinState1794700800000 } from './migrations/1794700800000-AddRoundRobinState.js';
 import { AddTelegramIdentity1793462400000 } from './migrations/1793462400000-AddTelegramIdentity.js';
+import { AddAutoPilot1795737600000 } from './migrations/1795737600000-AddAutoPilot.js';
 import { AddTicketTriage1793836800000 } from './migrations/1793836800000-AddTicketTriage.js';
 
 await ConfigModule.forRoot({
@@ -35,5 +36,5 @@ export default new DataSource({
     migrationsTableName: 'typeorm_migrations',
     migrationsTransactionMode: 'all',
 
-    migrations: [AddTelegramIdentity1793462400000, AddTicketTriage1793836800000, AddRoundRobinState1794700800000],
+    migrations: [AddTelegramIdentity1793462400000, AddTicketTriage1793836800000, AddRoundRobinState1794700800000, AddAutoPilot1795737600000],
 });

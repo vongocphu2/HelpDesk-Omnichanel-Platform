@@ -166,9 +166,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     token: string,
     chatId: number,
     text: string,
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
-      await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -176,8 +176,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           text,
         }),
       });
-    } catch (err) {
-      this.logger.debug(`Không gửi được tin nhắn phản hồi Telegram: ${err}`);
+      return response.ok && (await response.json()).ok === true;
+    } catch {
+      this.logger.debug('Không gửi được tin nhắn phản hồi Telegram');
+      return false;
     }
   }
 

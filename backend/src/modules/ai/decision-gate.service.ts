@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { ConflictException, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { In, IsNull, Not, Repository } from 'typeorm';
 import { Ticket } from '../../database/entities/index.js';
 import { AutoPilotService } from './auto-pilot.service.js';
 import { TriageError } from './triage-result.js';
@@ -25,13 +26,17 @@ export class DecisionGateService {
     private readonly ticketRepo: Repository<Ticket>,
     private readonly autoPilot: AutoPilotService,
     private readonly moduleRef: ModuleRef,
+    private readonly config: ConfigService,
   ) {}
 
   /**
    * Điểm vào chính của AI Auto-Pilot.
    * Gọi sau khi ticket được tạo xong.
    */
-  async process(ticketId: string): Promise<DecisionResult> {
+  async process(ticketId: string, allowSend = true): Promise<DecisionResult> {
+    if (!this.config.get<boolean>('ai.enabled') || this.config.get<string>('ai.provider') !== 'gemini') {
+      throw new ServiceUnavailableException('Auto-Pilot requires enabled Gemini triage');
+    }
     // 1. Lấy ticket + tin nhắn đầu tiên
     // Hỗ trợ cả UUID và ticket_code (TK-xxxx)
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(ticketId);
@@ -45,6 +50,10 @@ export class DecisionGateService {
 
     if (!ticket) {
       throw new TriageError('TICKET_NOT_FOUND', false);
+    }
+
+    if (['closed', 'resolved'].includes(ticket.status)) {
+      throw new ConflictException('Ticket is closed');
     }
 
     const firstMessage = ticket.messages
@@ -65,6 +74,8 @@ export class DecisionGateService {
 
     // 3. Decision Gate
     const shouldAutoResolve =
+      allowSend && isMediumOrBelow && !ticket.auto_pilot_action &&
+      result.draft_reply.trim().length > 0 &&
       result.can_auto_resolve === true &&
       result.confidence_score >= 0.85 &&
       result.sentiment !== 'frustrated' &&
@@ -94,27 +105,40 @@ export class DecisionGateService {
 
     // Gửi phản hồi tự động ra kênh thật
     // Dùng assigned_agent_id hoặc null (tránh truyền customer_id vì vi phạm FK vào bảng users)
-    const senderId = ticket.assigned_agent_id ?? null;
-    await dispatcher.sendReply(
-      ticket.ticket_id,
-      senderId as any,
-      {
-        content: result.draft_reply,
-        is_ai_draft: true,
-      },
-    );
+    // Reserve the send before contacting a channel so retries cannot deliver twice.
+    const reserved = await this.ticketRepo.update({
+      ticket_id: ticket.ticket_id, auto_pilot_action: IsNull(),
+      status: Not(In(['closed', 'resolved'])), priority: In(['low', 'medium']),
+    }, {
+      auto_pilot_action: 'escalated_to_agent', ai_status: 'completed',
+      ai_reason: '[COPILOT] Kiểm tra kết quả gửi trước khi trả lời lại.',
+      ai_draft_reply: result.draft_reply,
+    });
+    if (!reserved.affected) throw new ConflictException('Ticket changed during triage');
 
-    // Cập nhật ticket: resolved + ai_status = 'completed'
-    await this.ticketRepo.update(ticket.ticket_id, {
+    const delivery = await dispatcher.sendReply(ticket.ticket_id, ticket.assigned_agent_id, {
+      content: result.draft_reply, is_ai_draft: true,
+    });
+    if (!delivery.delivered) {
+      return this.escalateToAgent({ ...ticket, auto_pilot_action: 'escalated_to_agent' }, {
+        ...result, reason: 'Không gửi được phản hồi qua kênh của khách.',
+      });
+    }
+
+    const closed = await this.ticketRepo.update({
+      ticket_id: ticket.ticket_id, auto_pilot_action: 'escalated_to_agent',
+      status: Not(In(['resolved', 'closed'])), priority: In(['low', 'medium']),
+    }, {
       status: 'resolved',
       ai_status: 'completed',
       ai_reason: `[AUTO-PILOT] ${result.reason}`,
-      sentiment_label: result.sentiment as any,
+      sentiment_label: result.sentiment,
       sentiment_score: result.confidence_score,
       is_auto_resolved: true,
       auto_pilot_action: 'auto_resolved',
     });
 
+    if (!closed.affected) throw new ConflictException('Ticket changed after delivery');
     // Phát WebSocket cập nhật realtime cho Frontend
     try {
       const { TicketsGateway } = await import(
@@ -156,17 +180,21 @@ export class DecisionGateService {
   ): Promise<DecisionResult> {
     const isUrgent = result.is_urgent || result.sentiment === 'frustrated';
     // Cập nhật sentiment + ai_status = 'completed'
-    await this.ticketRepo.update(ticket.ticket_id, {
+    const saved = await this.ticketRepo.update({
+      ticket_id: ticket.ticket_id, status: Not(In(['closed', 'resolved'])),
+      auto_pilot_action: ticket.auto_pilot_action ?? IsNull(),
+    }, {
       ai_status: 'completed',
-      sentiment_label: result.sentiment as any,
+      sentiment_label: result.sentiment,
       sentiment_score: result.confidence_score,
       urgency_score: result.is_urgent ? 0.9 : 0.2,
       ai_reason: `[COPILOT] ${result.reason}`,
-      priority: isUrgent ? 'urgent' : ticket.priority,
-      is_urgent_bumped: isUrgent,
+      ...(isUrgent ? { priority: 'urgent', is_urgent_bumped: true } : {}),
       ai_draft_reply: result.draft_reply,
       auto_pilot_action: 'escalated_to_agent',
     });
+
+    if (!saved.affected) throw new ConflictException('Ticket changed during triage');
 
     try {
       const { TicketsGateway } = await import(

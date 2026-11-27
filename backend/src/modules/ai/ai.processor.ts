@@ -8,6 +8,9 @@
  */
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
+import { InjectRepository } from '@nestjs/typeorm';
+import { IsNull, Repository } from 'typeorm';
+import { Ticket } from '../../database/entities/index.js';
 import { Job } from 'bullmq';
 import { AI_QUEUE_NAME, AI_JOB_TRIAGE } from './ai.constants.js';
 import { DecisionGateService } from './decision-gate.service.js';
@@ -24,6 +27,7 @@ export class AiProcessor extends WorkerHost {
 
   constructor(
     private readonly decisionGateService: DecisionGateService,
+    @InjectRepository(Ticket) private readonly tickets: Repository<Ticket>,
   ) {
     super();
   }
@@ -41,6 +45,9 @@ export class AiProcessor extends WorkerHost {
         );
 
         try {
+          const ticket = await this.tickets.findOneBy({ ticket_id: ticketId });
+          if (!ticket || ticket.ai_status !== 'pending' || ticket.auto_pilot_action ||
+              ['closed', 'resolved'].includes(ticket.status)) return;
           await this.decisionGateService.process(ticketId);
           this.logger.log(`[WORKER]  Hoàn tất AI Triage — Ticket: ${ticketCode}`);
         } catch (error: any) {
@@ -48,6 +55,11 @@ export class AiProcessor extends WorkerHost {
             `[WORKER]  Lỗi AI Triage — Ticket: ${ticketCode} — ${error?.message}`,
           );
           // Ném lỗi để BullMQ kích hoạt cơ chế retry (backoff exponential)
+          if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
+            await this.tickets.update({ ticket_id: ticketId, ai_status: 'pending', auto_pilot_action: IsNull() }, {
+              ai_status: 'failed', ai_error: 'AI_QUEUE_FAILED', ai_next_attempt_at: null,
+            });
+          }
           throw error;
         }
         break;

@@ -279,7 +279,7 @@ export class TicketsController {
         const { DecisionGateService } = await import('../ai/decision-gate.service.js');
         const decisionGate = this.moduleRef.get(DecisionGateService, { strict: false });
         const ticket = await this.ticketsService.findById(id);
-        const result = await decisionGate.process(ticket.ticket_id);
+        const result = await decisionGate.process(ticket.ticket_id, false);
         return {
             statusCode: HttpStatus.OK,
             message: 'Phân tích AI thành công',

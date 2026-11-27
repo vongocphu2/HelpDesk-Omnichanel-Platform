@@ -13,7 +13,6 @@ import { TelegramProcessedUpdate } from './modules/telegram/telegram-processed-u
 import { AuthModule } from './modules/auth/auth.module.js';
 import { AiModule } from './modules/ai/ai.module.js';
 import { KnowledgeBaseModule } from './modules/knowledge-base/knowledge-base.module.js';
-import { Redis } from 'ioredis';
 import {
   Role,
   User,
@@ -71,12 +70,11 @@ import { HealthModule } from './modules/health/health.module.js';
   BullModule.forRootAsync({
     imports: [ConfigModule],
     useFactory: (configService: ConfigService) => ({
-      connection: new Redis({
+      connection: {
         host: configService.get<string>('redis.host', 'localhost'),
         port: configService.get<number>('redis.port', 6379),
         password: configService.get<string>('redis.password') || undefined,
-        maxRetriesPerRequest: null, // Bắt buộc phải có khi dùng ioredis với BullMQ Worker
-      }),
+      },
     }),
     inject: [ConfigService],
   }),

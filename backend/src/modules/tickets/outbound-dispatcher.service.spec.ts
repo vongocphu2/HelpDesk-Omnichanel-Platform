@@ -56,7 +56,7 @@ function setup(channelType = 'web') {
 
   // TelegramService.sendTelegramMessage — mock để không gọi Telegram API thật
   const telegramService = {
-    sendTelegramMessage: vi.fn().mockResolvedValue(undefined),
+    sendTelegramMessage: vi.fn().mockResolvedValue(true),
   };
 
   const config = {

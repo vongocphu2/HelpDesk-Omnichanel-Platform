@@ -28,7 +28,7 @@ export default () => {
     },
 
     ai: {
-        enabled: process.env.AI_TRIAGE_ENABLED === 'true' || true,
+        enabled: process.env.AI_TRIAGE_ENABLED === 'true',
         provider,
         // Only use dedicated key; ignore legacy LLM_API_KEY entirely
         // to prevent accidental fallback to deprecated/shared credentials.

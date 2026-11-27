@@ -263,17 +263,11 @@ QUY TẮC NGHIỆP VỤ BẮT BUỘC:
    * Gọi API Gemini
    * --------------------------------------------------------------------- */
   private async callGemini(prompt: string): Promise<string> {
-    const apiKey =
-      this.config.get<string>('AI_API_KEY') ||
-      this.config.get<string>('AI_APIKEY') ||
-      this.config.get<string>('ai.apiKey') ||
-      '';
-    const model =
-      this.config.get<string>('AI_MODEL') ||
-      this.config.get<string>('ai.model') ||
-      'gemini-1.5-flash';
-
-    if (!apiKey) throw new TriageError('AI_NOT_CONFIGURED', false);
+    const apiKey = this.config.get<string>('ai.apiKey');
+    const model = this.config.get<string>('ai.model');
+    if (!apiKey || !model || this.config.get<string>('ai.provider') !== 'gemini') {
+      throw new TriageError('AI_NOT_CONFIGURED', false);
+    }
 
     const response = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -317,7 +311,16 @@ QUY TẮC NGHIỆP VỤ BẮT BUỘC:
     raw: string,
   ): Omit<AutoPilotResult, 'kb_source'> {
     try {
-      return JSON.parse(raw.trim()) as Omit<AutoPilotResult, 'kb_source'>;
+      const r = JSON.parse(raw);
+      if (!['faq', 'billing', 'technical', 'account', 'complaint'].includes(r?.category) ||
+          !['positive', 'neutral', 'frustrated'].includes(r.sentiment) ||
+          typeof r.can_auto_resolve !== 'boolean' || typeof r.is_urgent !== 'boolean' ||
+          typeof r.confidence_score !== 'number' || !Number.isFinite(r.confidence_score) ||
+          r.confidence_score < 0 || r.confidence_score > 1 ||
+          typeof r.draft_reply !== 'string' || typeof r.reason !== 'string') {
+        throw new TriageError('AI_INVALID_RESULT');
+      }
+      return r;
     } catch {
       throw new TriageError('AI_INVALID_JSON');
     }
