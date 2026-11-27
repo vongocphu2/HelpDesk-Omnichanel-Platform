@@ -12,11 +12,13 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AutoPilotService } from './auto-pilot.service.js';
 import { DecisionGateService } from './decision-gate.service.js';
 import { AI_QUEUE_NAME } from './ai.constants.js';
+import { TicketsRealtimeModule } from '../tickets/tickets-realtime.module.js';
 import { AiProcessor } from './ai.processor.js';
 
 @Module({
   imports: [
     AuthModule,
+    TicketsRealtimeModule,
     KnowledgeBaseModule,
     TypeOrmModule.forFeature([Ticket, TicketMessage]),
     ThrottlerModule.forRoot([
@@ -36,7 +38,7 @@ import { AiProcessor } from './ai.processor.js';
           delay: 2000,
         },
         removeOnComplete: true,
-        removeOnFail: false,
+        removeOnFail: true,
       },
     }),
   ],

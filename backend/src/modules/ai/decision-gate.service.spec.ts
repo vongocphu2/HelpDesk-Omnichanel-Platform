@@ -15,7 +15,7 @@ function setup(priority = 'medium', delivered = true) {
   const gate = new DecisionGateService(repo as never, pilot as never,
     { get: () => ({ sendReply, emitTicketUpdated: vi.fn() }) } as never,
     { get: (key: string) => key === 'ai.enabled' ? true : 'gemini' } as never);
-  return { gate, repo, sendReply };
+  return { gate, repo, sendReply, pilot, ticket };
 }
 
 describe('Auto-Pilot delivery', () => {
@@ -44,6 +44,19 @@ describe('Auto-Pilot delivery', () => {
     repo.update.mockResolvedValueOnce({ affected: 0 });
     await expect(gate.process('id')).rejects.toThrow('changed');
     expect(sendReply).not.toHaveBeenCalled();
+  });
+
+  it('analyzes the latest inbound message and binds the decision to that input', async () => {
+    const { gate, repo, pilot, ticket } = setup('high');
+    repo.findOne.mockResolvedValueOnce({ ...ticket, ai_input_message_id: 'new-id',
+      messages: [
+        { message_id: 'old-id', sender_type: 'customer', content: 'original', created_at: new Date(0) },
+        { message_id: 'new-id', sender_type: 'customer', content: 'follow-up', created_at: new Date(1000) },
+      ],
+    });
+    await gate.process('id');
+    expect(pilot.analyze.mock.calls[0][2]).toBe('follow-up');
+    expect(repo.update.mock.calls[0][0].ai_input_message_id).toBe('new-id');
   });
 
   it('keeps an explicit re-triage in draft mode', async () => {

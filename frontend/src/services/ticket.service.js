@@ -91,104 +91,109 @@ export const ticketService = {
         const response = await api.get(`/tickets/${encodeURIComponent(id)}`);
         return response.data || response;
     },
+
     /**
-    * Task 4.7 - Phân công Ticket cho Agent.
-    * Kết nối API Task 4.2 của Backend.
-    * Chỉ Admin/Manager có quyền thực hiện.
-    * Tìm Ticket
-    * Kiểm tả Agent có phù hợp hay không
-    * Lưu người phụ trách vào dtb
+     * Cập nhật trạng thái và/hoặc mức độ ưu tiên của vé hỗ trợ (Task 4.1 - Phú)
+     * Endpoint: PATCH /api/v1/tickets/:id
+     * @param {string} id Mã vé (TK-1082) hoặc UUID
+     * @param {{ status?: string, priority?: string }} payload
+     */
+    async updateTicket(id, payload = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const body = {};
+        if (payload.status !== undefined) body.status = payload.status;
+        if (payload.priority !== undefined) body.priority = payload.priority;
+        const response = await api.patch(`/tickets/${encodeURIComponent(id)}`, body);
+        return response.data || response;
+    },
+
+    /**
+     * Phân công Ticket thủ công cho Agent (Task 4.2 / 4.7 - Lộc)
+     * Endpoint: PATCH /api/v1/tickets/:id/assign
+     * @param {string} ticketId Mã vé hoặc UUID
+     * @param {string} agentId UUID của Agent
      */
     async assignTicket(ticketId, agentId) {
-    if (!ticketId || !agentId) {
-        throw new Error('Vui lòng chọn Ticket và Agent');
-    }
-    
-
-    const response = await api.patch(
-        `/tickets/${encodeURIComponent(ticketId)}/assign`,
-        { agent_id: agentId }
-    );
-
-    return response.data || response;
-    },
-    /**
-     * Task 4.7 - Phân công Ticket tự động bằng Round-robin.
-     * Gọi API POST /tickets/:id/assign-round-robin
-     * Hệ thống tự động chọn Agent tiếp theo theo thứ tự vòng tròn
-     * Chỉ Admin/Manager có quyền thực hiện
-     */
-    async assignTicketAuto(ticketId) {
-        if (!ticketId) {
-            throw new Error('Vui lòng chọn Ticket');
+        if (!ticketId || !agentId) {
+            throw new Error('Vui lòng chọn Ticket và Agent');
         }
-
-        const response = await api.post(
-            `/tickets/${encodeURIComponent(ticketId)}/assign-round-robin`,
-            {}
+        const response = await api.patch(
+            `/tickets/${encodeURIComponent(ticketId)}/assign`,
+            { agent_id: agentId },
         );
-
-        return response.data || response;
-    },
-/**
- * Task 4.7 - Lấy danh sách Agent đang hoạt động.
-**/
-    async getActiveAgents() {
-        const response = await api.get('/tickets/agents');
-        return response.data?.data ?? response.data ?? [];
-    },
-
-    /**
-     * Sprint 5.4 - Gửi phản hồi từ Agent ra kênh thật (Email/Telegram/Web).
-     * Endpoint: POST /api/v1/tickets/:id/reply
-     * @param {string} ticketId - UUID hoặc mã Ticket (TK-xxxx)
-     * @param {string} content - Nội dung phản hồi
-     * @param {boolean} isAiDraft - Có phải AI draft không
-     */
-    async sendReply(ticketId, content, isAiDraft = false) {
-        if (!ticketId) throw new Error('Thiếu mã Ticket');
-        if (!content?.trim()) throw new Error('Nội dung phản hồi không được để trống');
-
-        const response = await api.post(
-            `/tickets/${encodeURIComponent(ticketId)}/reply`,
-            {
-                content: content.trim(),
-                is_ai_draft: isAiDraft,
-            }
-        );
-
         return response.data || response;
     },
 
     /**
-     * Sprint 5.1 - Lấy lịch sử hội thoại của Ticket (phân trang).
-     * Endpoint: GET /api/v1/tickets/:id/conversation
-     * @param {string} ticketId - UUID hoặc mã Ticket
-     * @param {number} page - Trang (mặc định 1)
-     * @param {number} limit - Số tin nhắn mỗi trang (mặc định 20)
+     * Lấy danh sách Agent đang hoạt động (Task 4.7 - Lộc)
+     * Endpoint: GET /api/v1/tickets/agents
      */
-    async getConversation(ticketId, page = 1, limit = 20) {
-        if (!ticketId) throw new Error('Thiếu mã Ticket');
-
-        const response = await api.get(
-            `/tickets/${encodeURIComponent(ticketId)}/conversation`,
-            { params: { page, limit } }
-        );
-
-        return response.data?.data ?? response.data ?? null;
+    async assignTicketAuto(ticketId, options = {}) {
+        if (!ticketId) throw new Error('Vui lòng chọn Ticket');
+        const body = options?.force ? { force: true } : {};
+        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/assign-round-robin`, body);
+        return response.data || response;
     },
 
-    /**
-     * Kích hoạt lại AI phân tích cảm xúc & độ khẩn cấp cho Ticket.
-     * Endpoint: POST /api/v1/tickets/:id/re-triage
-     */
     async reTriage(ticketId) {
         if (!ticketId) throw new Error('Thiếu mã Ticket');
-        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/re-triage`);
+        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/re-triage`, {}, { timeout: 65000 });
         return response.data || response;
     },
-    };
-    
+    async getActiveAgents() {
+        const response = await api.get('/tickets/agents');
+        return response?.data?.data ?? response?.data ?? [];
+    },
+
+    /**
+     * Lấy lịch sử hội thoại gộp kênh của Ticket (Task 5.1 & 5.5)
+     * Endpoint: GET /api/v1/tickets/:id/conversation
+     */
+    async getConversation(id, params = { page: 1, limit: 100 }, options = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const response = await api.get(
+            `/tickets/${encodeURIComponent(id)}/conversation`,
+            { params, signal: options.signal },
+        );
+        return response?.data || response;
+    },
+
+    /**
+     * Gửi phản hồi của nhân viên CSKH ra đúng kênh khách hàng (Task 5.4 & 5.5)
+     * Endpoint: POST /api/v1/tickets/:id/reply
+     */
+    async sendReply(id, payload = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const content = typeof payload === 'string' ? payload : payload?.content;
+        if (!content || !String(content).trim()) {
+            throw new Error('Nội dung phản hồi không được để trống');
+        }
+        const body = {
+            content: String(content).trim(),
+        };
+        if (typeof payload === 'object' && payload?.is_ai_draft !== undefined) {
+            body.is_ai_draft = Boolean(payload.is_ai_draft);
+        }
+        const response = await api.post(
+            `/tickets/${encodeURIComponent(id)}/reply`,
+            body,
+        );
+        return response?.data || response;
+    },
+
+    /**
+     * Gọi AI tạo bản nháp câu trả lời chuẩn mực từ lịch sử hội thoại (Task 5.2 & 5.7)
+     * Endpoint: GET /api/v1/tickets/:id/smart-reply
+     */
+    async getSmartReply(id, options = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const response = await api.get(
+            `/tickets/${encodeURIComponent(id)}/smart-reply`,
+            { timeout: 65000, signal: options.signal },
+        );
+        return response?.data || response;
+    },
+};
 
 export default ticketService;
 
@@ -198,17 +203,26 @@ export function watchTickets(params, onUpdate, onError) {
     let disposed = false;
     let timer;
     const controller = new AbortController();
+    const cleanParams = Object.fromEntries(
+        Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+    );
     const refresh = async () => {
         try {
-            const response = await ticketService.getTickets(params, { signal: controller.signal });
+            const response = await ticketService.getTickets(cleanParams, { signal: controller.signal });
             const items = response?.data?.data || response?.data?.items ||
                 response?.data || response?.items;
             if (!Array.isArray(items)) throw new Error('INVALID_TICKET_RESPONSE');
-            if (!disposed) onUpdate(items);
+            const meta = {
+                total: Number(response?.total ?? response?.data?.total ?? items.length),
+                page: Number(response?.page ?? response?.data?.page ?? cleanParams.page ?? 1),
+                limit: Number(response?.limit ?? response?.data?.limit ?? cleanParams.limit ?? (items.length || 10)),
+                totalPages: Number(response?.totalPages ?? response?.data?.totalPages ?? 1),
+            };
+            if (!disposed) onUpdate(items, meta);
         } catch {
-            if (!disposed) onError();
+            if (!disposed) onError?.();
         } finally {
-            if (!disposed) timer = setTimeout(refresh, 5000);
+            if (!disposed) timer = setTimeout(refresh, 3000);
         }
     };
     void refresh();

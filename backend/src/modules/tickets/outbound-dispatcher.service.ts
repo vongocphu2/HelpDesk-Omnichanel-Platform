@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -35,7 +35,7 @@ export class OutboundDispatcherService {
     private readonly userRepo: Repository<User>,
     private readonly config: ConfigService,
     private readonly gateway: TicketsGateway,
-    // ModuleRef cho phép lấy EmailService/TelegramService lúc runtime
+    // Resolve exported singleton channel services at runtime across modules.
     // thay vì inject vào constructor — tránh circular ESM dependency
     private readonly moduleRef: ModuleRef,
   ) {}
@@ -48,6 +48,9 @@ export class OutboundDispatcherService {
     agentId: string | null,
     dto: SendReplyDto,
   ): Promise<SendReplyResult> {
+    if (!dto.content.trim()) {
+      throw new BadRequestException('Nội dung phản hồi không được để trống');
+    }
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
         ticketIdentifier,
@@ -68,7 +71,7 @@ export class OutboundDispatcherService {
     const saved = this.messageRepo.create({
       ticket_id: ticket.ticket_id,
       sender_id: agentId,
-      sender_type: 'agent',
+      sender_type: agentId === null ? 'ai' : 'agent',
       content: dto.content,
       is_ai_draft: dto.is_ai_draft ?? false,
     });
@@ -79,7 +82,7 @@ export class OutboundDispatcherService {
       message_id: message.message_id,
       ticket_id: ticket.ticket_id,
       ticket_code: ticket.ticket_code,
-      sender_type: 'agent',
+      sender_type: agentId === null ? 'ai' : 'agent',
       content: dto.content,
       created_at: message.created_at,
       is_ai_draft: message.is_ai_draft,
@@ -90,19 +93,12 @@ export class OutboundDispatcherService {
     let delivery_note: string | undefined;
 
     try {
-      if (channelType === 'email' || channelType === 'web') {
-        // Vé từ Email hoặc Web Form đều tự động gửi email phản hồi về cho khách
+      if (channelType === 'email' || (channelType === 'web' && agentId === null)) {
         delivered = await this.dispatchEmail(ticket, dto.content);
-        delivery_note = delivered
-          ? 'Đã gửi email phản hồi về hòm thư của khách hàng.'
-          : 'Không có địa chỉ email hợp lệ của khách hàng.';
       } else if (channelType === 'telegram') {
         delivered = await this.dispatchTelegram(ticket, dto.content);
-        delivery_note = delivered
-          ? 'Đã gửi phản hồi qua Telegram bot.'
-          : 'Không có telegram_chat_id của khách.';
       } else {
-        // Kênh khác — tin nhắn đã lưu DB, client nhận qua WebSocket
+        // Web form — tin nhắn đã lưu DB, client nhận qua WebSocket
         delivered = true;
         delivery_note = 'Tin nhắn lưu DB; client nhận qua WebSocket.';
       }
@@ -129,6 +125,9 @@ export class OutboundDispatcherService {
   }
 
   private async dispatchEmail(ticket: Ticket, content: string): Promise<boolean> {
+    // Channel providers belong to their own modules, not TicketsModule.
+    const emailService = this.moduleRef.get(EmailService, { strict: false });
+
     const customer = ticket.customer as User | null;
     const toEmail =
       (customer as User & { telegram_contact_email?: string | null })
@@ -137,20 +136,6 @@ export class OutboundDispatcherService {
     if (!toEmail) {
       this.logger.warn(
         `[OUTBOUND EMAIL] ticket=${ticket.ticket_code}: không có địa chỉ email khách`,
-      );
-      return false;
-    }
-
-    let emailService: EmailService | null = null;
-    try {
-      emailService = this.moduleRef.get(EmailService, { strict: false });
-    } catch {
-      emailService = null;
-    }
-
-    if (!emailService) {
-      this.logger.warn(
-        `[OUTBOUND EMAIL] ticket=${ticket.ticket_code}: không tìm thấy EmailService`,
       );
       return false;
     }
@@ -164,8 +149,11 @@ export class OutboundDispatcherService {
   }
 
   private async dispatchTelegram(ticket: Ticket, content: string): Promise<boolean> {
-    const token = this.config.get<string>('TELEGRAM_BOT_TOKEN')?.trim();
+    const token = this.config.get<string>('TELEGRAM_BOT_TOKEN');
     if (!token) return false;
+
+    // Channel providers belong to their own modules, not TicketsModule.
+    const telegramService = this.moduleRef.get(TelegramService, { strict: false });
 
     const customer = ticket.customer as User | null;
     const chatId =
@@ -179,14 +167,11 @@ export class OutboundDispatcherService {
       return false;
     }
 
-    let telegramService: TelegramService | null = null;
-    try {
-      telegramService = this.moduleRef.get(TelegramService, { strict: false });
-    } catch {
-      telegramService = null;
-    }
-
-    if (!telegramService) return false;
-    return telegramService.sendTelegramMessage(token, Number(chatId), `[${ticket.ticket_code}] ${content}`);
+    await telegramService.sendTelegramMessage(
+      token,
+      parseInt(chatId, 10),
+      `[${ticket.ticket_code}] ${content}`,
+    );
+    return true;
   }
 }

@@ -56,11 +56,11 @@ export class DecisionGateService {
       throw new ConflictException('Ticket is closed');
     }
 
-    const firstMessage = ticket.messages
+    const latestMessage = ticket.messages
       ?.filter((m) => m.sender_type === 'customer')
-      .sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime())[0];
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime() || b.message_id.localeCompare(a.message_id))[0];
 
-    if (!firstMessage) {
+    if (!latestMessage) {
       throw new TriageError('NO_CUSTOMER_MESSAGE', false);
     }
 
@@ -68,7 +68,7 @@ export class DecisionGateService {
     const result = await this.autoPilot.analyze(
       ticketId,
       ticket.subject,
-      firstMessage.content,
+      latestMessage.content,
     );
     const isMediumOrBelow = ['low', 'medium'].includes(ticket.priority);
 
@@ -104,10 +104,9 @@ export class DecisionGateService {
     });
 
     // Gửi phản hồi tự động ra kênh thật
-    // Dùng assigned_agent_id hoặc null (tránh truyền customer_id vì vi phạm FK vào bảng users)
     // Reserve the send before contacting a channel so retries cannot deliver twice.
     const reserved = await this.ticketRepo.update({
-      ticket_id: ticket.ticket_id, auto_pilot_action: IsNull(),
+      ticket_id: ticket.ticket_id, ai_input_message_id: ticket.ai_input_message_id ?? IsNull(), auto_pilot_action: IsNull(),
       status: Not(In(['closed', 'resolved'])), priority: In(['low', 'medium']),
     }, {
       auto_pilot_action: 'escalated_to_agent', ai_status: 'completed',
@@ -116,7 +115,7 @@ export class DecisionGateService {
     });
     if (!reserved.affected) throw new ConflictException('Ticket changed during triage');
 
-    const delivery = await dispatcher.sendReply(ticket.ticket_id, ticket.assigned_agent_id, {
+    const delivery = await dispatcher.sendReply(ticket.ticket_id, null, {
       content: result.draft_reply, is_ai_draft: true,
     });
     if (!delivery.delivered) {
@@ -126,12 +125,16 @@ export class DecisionGateService {
     }
 
     const closed = await this.ticketRepo.update({
-      ticket_id: ticket.ticket_id, auto_pilot_action: 'escalated_to_agent',
+      ticket_id: ticket.ticket_id, ai_input_message_id: ticket.ai_input_message_id ?? IsNull(), auto_pilot_action: 'escalated_to_agent',
       status: Not(In(['resolved', 'closed'])), priority: In(['low', 'medium']),
     }, {
       status: 'resolved',
+      closed_at: new Date(),
       ai_status: 'completed',
       ai_reason: `[AUTO-PILOT] ${result.reason}`,
+      ai_analyzed_at: new Date(),
+      ai_next_attempt_at: null,
+      ai_error: null,
       sentiment_label: result.sentiment,
       sentiment_score: result.confidence_score,
       is_auto_resolved: true,
@@ -178,13 +181,16 @@ export class DecisionGateService {
     ticket: Ticket,
     result: Awaited<ReturnType<AutoPilotService['analyze']>>,
   ): Promise<DecisionResult> {
-    const isUrgent = result.is_urgent || result.sentiment === 'frustrated';
+    const isUrgent = result.is_urgent;
     // Cập nhật sentiment + ai_status = 'completed'
     const saved = await this.ticketRepo.update({
-      ticket_id: ticket.ticket_id, status: Not(In(['closed', 'resolved'])),
+      ticket_id: ticket.ticket_id, ai_input_message_id: ticket.ai_input_message_id ?? IsNull(), status: Not(In(['closed', 'resolved'])),
       auto_pilot_action: ticket.auto_pilot_action ?? IsNull(),
     }, {
       ai_status: 'completed',
+      ai_analyzed_at: new Date(),
+      ai_next_attempt_at: null,
+      ai_error: null,
       sentiment_label: result.sentiment,
       sentiment_score: result.confidence_score,
       urgency_score: result.is_urgent ? 0.9 : 0.2,

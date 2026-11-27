@@ -294,9 +294,11 @@ QUY TẮC NGHIỆP VỤ BẮT BUỘC:
     }
 
     const payload = (await response.json()) as {
-      candidates?: { content?: { parts?: { text?: string }[] } }[];
+      candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
     };
-    const text = (payload.candidates?.[0]?.content?.parts ?? [])
+    const candidate = payload.candidates?.[0];
+    if (candidate?.finishReason !== 'STOP') throw new TriageError('AI_INCOMPLETE_OR_BLOCKED');
+    const text = (candidate.content?.parts ?? []).filter(part => !part.thought)
       .map((p) => p.text ?? '')
       .join('');
 

@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types.js';
-import { AppModule } from '../dist/app.module.js';
+import { AppModule } from './../src/app.module.js';
 
 describe('Health API (e2e)', () => {
   let app: INestApplication<App>;
@@ -17,7 +17,7 @@ describe('Health API (e2e)', () => {
     await app.init();
   });
 
-  it('reports a connected PostgreSQL database', () => {
+  it('reports the PostgreSQL connection', () => {
     return request(app.getHttpServer())
       .get('/api/v1/health')
       .expect(200)

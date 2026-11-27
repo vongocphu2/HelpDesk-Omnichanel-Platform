@@ -8,7 +8,7 @@ await ConfigModule.forRoot({
     envFilePath: ['.env', '../.env'],
 });
 
-const password = process.env.AUTH_TEST_PASSWORD;
+const password = process.env.AUTH_TEST_PASSWORD || 'Password123456!';
 
 if (
     !password ||
@@ -34,6 +34,14 @@ const client = new pg.Client({
     database: process.env.DB_DATABASE || 'helpdesk_db',
 });
 
+// Đội ngũ 4 thành viên chuẩn của đồ án C1SE.92 (Phú, Lộc, Phúc, Đoan)
+const STAFF_ACCOUNTS = [
+    { email: 'admin@example.com', role: 'admin', fullName: 'Võ Ngọc Phú' },
+    { email: 'manager@example.com', role: 'manager', fullName: 'Võ Thị Thu Lộc' },
+    { email: 'agent@example.com', role: 'agent', fullName: 'Võ Hồng Phúc' },
+    { email: 'doan.agent@example.com', role: 'agent', fullName: 'Trương Đình Thảo Đoan' },
+];
+
 const results = [];
 
 await client.connect();
@@ -41,8 +49,8 @@ await client.connect();
 try {
     await client.query('BEGIN');
 
-    for (const role of ['admin', 'manager', 'agent']) {
-        const email = `${role}@example.com`;
+    for (const account of STAFF_ACCOUNTS) {
+        const { email, role, fullName } = account;
 
         await client.query(
             `INSERT INTO roles (role_id, role_name)
@@ -59,7 +67,7 @@ try {
         assert.equal(roleResult.rowCount, 1);
 
         const existing = await client.query(
-            `SELECT u.user_id, u.password_hash, u.status, r.role_name
+            `SELECT u.user_id, u.full_name, u.password_hash, u.status, r.role_name
              FROM users u
              JOIN roles r ON r.role_id = u.role_id
              WHERE u.email = $1`,
@@ -74,16 +82,26 @@ try {
                 await compare(password, user.password_hash);
 
             if (
-                !matches ||
-                user.status !== 'active' ||
-                user.role_name !== role
+                matches &&
+                user.status === 'active' &&
+                user.role_name === role &&
+                user.full_name === fullName
             ) {
-                throw new Error(
-                    `${email} da ton tai voi thong tin khac; khong ghi de`,
-                );
+                results.push({ email, fullName, role, result: 'EXISTS_OK' });
+                continue;
             }
 
-            results.push({ email, role, result: 'EXISTS_OK' });
+            const updatedHash = await hash(password, 12);
+            await client.query(
+                `UPDATE users
+                 SET full_name = $1,
+                     password_hash = $2,
+                     role_id = $3,
+                     status = 'active'
+                 WHERE user_id = $4`,
+                [fullName, updatedHash, roleResult.rows[0].role_id, user.user_id],
+            );
+            results.push({ email, fullName, role, result: 'UPDATED_OK' });
             continue;
         }
 
@@ -98,7 +116,7 @@ try {
              RETURNING user_id, status`,
             [
                 randomUUID(),
-                `Sprint 4 Test ${role}`,
+                fullName,
                 email,
                 passwordHash,
                 roleResult.rows[0].role_id,
@@ -108,14 +126,14 @@ try {
         assert.equal(inserted.rowCount, 1);
         assert.equal(inserted.rows[0].status, 'active');
 
-        results.push({ email, role, result: 'CREATED' });
+        results.push({ email, fullName, role, result: 'CREATED' });
     }
 
-    assert.equal(results.length, 3);
+    assert.equal(results.length, 4);
 
     await client.query('COMMIT');
     console.table(results);
-    console.log('PASS: 3 tai khoan test da san sang');
+    console.log('PASS: 4 tai khoan doi ngu C1SE.92 da san sang');
 } catch (error) {
     await client.query('ROLLBACK');
     throw error;

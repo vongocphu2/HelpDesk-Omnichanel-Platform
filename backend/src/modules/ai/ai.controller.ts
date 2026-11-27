@@ -1,4 +1,4 @@
-import { Controller, Get, Param, UseGuards, Post } from '@nestjs/common';
+import { Controller, Get, Param, UseGuards, Post, HttpCode } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TriageProviderService } from './triage-provider.service.js';
 import { SENTIMENT_LABELS } from './triage-result.js';
@@ -44,6 +44,7 @@ export class AiController {
     return this.smartReply.generateDraft(ticketId);
   }
   @Post('auto-pilot/:ticketId')
+  @HttpCode(200)
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('admin', 'manager')
   @ApiBearerAuth()

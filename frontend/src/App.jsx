@@ -1,8 +1,16 @@
-import { getTicketTriage, getTicketStatus } from "./services/ticket-triage.js";
+import {
+  getTicketTriage,
+  getTicketStatus,
+  getTicketPriorityLabel,
+  normalizeTicketStatus,
+  normalizeTicketPriority,
+} from "./services/ticket-triage.js";
 import { ticketService, watchTickets } from "./services/ticket.service.js";
+import { connectInboxSocket } from "./services/socket.js";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import SettingsPage from "./SettingsPage.jsx";
+import AssignTicketModal from "./AssignTicketModal.jsx";
 import CustomerPortal from "./pages/CustomerPortal.jsx";
 import api from "./services/api.js";
 import {
@@ -58,10 +66,10 @@ const navigation = [
 ];
 
 const teamMembers = [
-  { name: "Võ Ngọc Phú", initials: "NP", color: "mint" },
-  { name: "Võ Thị Thu Lộc", initials: "TL", color: "peach" },
-  { name: "Võ Hồng Phúc", initials: "HP", color: "lilac" },
-  { name: "Trương Đình Thảo Đoan", initials: "TĐ", color: "blue" },
+  { name: "Võ Ngọc Phú", email: "admin@example.com", role: "admin", roleLabel: "Quản trị viên", initials: "NP", color: "mint" },
+  { name: "Võ Thị Thu Lộc", email: "manager@example.com", role: "manager", roleLabel: "Quản lý CSKH", initials: "TL", color: "peach" },
+  { name: "Võ Hồng Phúc", email: "agent@example.com", role: "agent", roleLabel: "Nhân viên CSKH", initials: "HP", color: "lilac" },
+  { name: "Trương Đình Thảo Đoan", email: "thaodoan29082005@gmail.com", role: "agent", roleLabel: "Nhân viên CSKH", initials: "TĐ", color: "blue" },
 ];
 
 const ticketManagementSamples = [];
@@ -124,9 +132,54 @@ const initialConversations = [];
 function getTeamMember(identity) {
   return (
     teamMembers.find(
-      (member) => member.name === identity || member.initials === identity,
+      (member) =>
+        member.name === identity ||
+        member.initials === identity ||
+        member.email === identity,
     ) ?? teamMembers[0]
   );
+}
+
+function getUserDisplay(user) {
+  const roleKey = String(user?.role || "admin").toLowerCase();
+  const roleLabel =
+    roleKey === "admin"
+      ? "Quản trị viên"
+      : roleKey === "manager"
+        ? "Quản lý CSKH"
+        : "Nhân viên CSKH";
+  const matchedByEmail = user?.email
+    ? teamMembers.find((m) => m.email.toLowerCase() === String(user.email).toLowerCase())
+    : null;
+  const matchedByRole = teamMembers.find((m) => m.role === roleKey);
+  const rawName = user?.full_name || user?.name || "";
+  const isGenericSeedName = /^sprint\s*4\s*test/i.test(rawName);
+  const name =
+    (!isGenericSeedName && rawName) ||
+    matchedByEmail?.name ||
+    matchedByRole?.name ||
+    "Võ Ngọc Phú";
+  const member =
+    teamMembers.find((m) => m.name === name) ||
+    matchedByEmail ||
+    matchedByRole ||
+    teamMembers[0];
+  const initials =
+    name
+      .trim()
+      .split(/\s+/)
+      .map((w) => w[0])
+      .slice(-2)
+      .join("")
+      .toUpperCase() || member.initials;
+  return {
+    name,
+    email: user?.email || member.email,
+    roleKey,
+    roleLabel,
+    initials,
+    color: member.color || "mint",
+  };
 }
 
 function ChannelIcon({ channel, size = 14 }) {
@@ -135,10 +188,22 @@ function ChannelIcon({ channel, size = 14 }) {
   return <Icon size={size} aria-hidden="true" />;
 }
 
+function parseDate(dateInput) {
+  if (!dateInput) return null;
+  if (dateInput instanceof Date) return isNaN(dateInput.getTime()) ? null : dateInput;
+  let str = String(dateInput).trim();
+  if (!str) return null;
+  // Chuẩn hóa chuỗi ngày giờ từ server nếu thiếu hậu tố Z (múi giờ UTC)
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}/.test(str) && !str.endsWith("Z") && !/[+-]\d{2}:?\d{2}$/.test(str)) {
+    str = str.replace(" ", "T") + "Z";
+  }
+  const d = new Date(str);
+  return isNaN(d.getTime()) ? null : d;
+}
+
 function formatRelativeTime(dateInput) {
-  if (!dateInput) return "Vừa xong";
-  const d = new Date(dateInput);
-  if (isNaN(d.getTime())) return "Vừa xong";
+  const d = parseDate(dateInput);
+  if (!d) return "Vừa xong";
   const diffMs = Date.now() - d.getTime();
   if (diffMs < 0) return "Vừa xong";
   const diffSec = Math.floor(diffMs / 1000);
@@ -152,17 +217,16 @@ function formatRelativeTime(dateInput) {
 }
 
 function formatClockTime(dateInput) {
-  if (!dateInput) {
+  const d = parseDate(dateInput);
+  if (!d) {
     const now = new Date();
     return now.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
   }
-  const d = new Date(dateInput);
-  if (isNaN(d.getTime())) return "Vừa xong";
   return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", hour12: true });
 }
 
 function formatDateHeader(dateInput) {
-  const d = dateInput ? new Date(dateInput) : new Date();
+  const d = parseDate(dateInput) || new Date();
   const timeStr = formatClockTime(d);
   const now = new Date();
   const isToday = d.toDateString() === now.toDateString();
@@ -174,9 +238,8 @@ function formatDateHeader(dateInput) {
 }
 
 function calculateSla(dateInput, isUrgent) {
-  if (!dateInput) return { sla: isUrgent ? "Còn 30 phút" : "Còn 2 giờ", slaPercent: 80 };
-  const d = new Date(dateInput);
-  if (isNaN(d.getTime())) return { sla: isUrgent ? "Còn 30 phút" : "Còn 2 giờ", slaPercent: 80 };
+  const d = parseDate(dateInput);
+  if (!d) return { sla: isUrgent ? "Còn 30 phút" : "Còn 2 giờ", slaPercent: 80 };
   const totalMinutes = isUrgent ? 30 : 120;
   const elapsedMinutes = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
   const remainingMinutes = totalMinutes - elapsedMinutes;
@@ -194,7 +257,32 @@ function calculateSla(dateInput, isUrgent) {
 
 const unifiedTickets = [];
 
-const currentAgent = "Võ Ngọc Phú";
+function sortTicketsUrgentFirst(a, b) {
+  const bumpDiff = Number(Boolean(b.isAiBumped)) - Number(Boolean(a.isAiBumped));
+  if (bumpDiff !== 0) return bumpDiff;
+  const timeA = parseDate(a.created_at)?.getTime() || 0;
+  const timeB = parseDate(b.created_at)?.getTime() || 0;
+  return timeB - timeA;
+}
+
+function isTicketAssignedToUser(ticket, currentUser, fallbackName) {
+  if (!ticket) return false;
+  if (currentUser?.user_id && ticket.assigneeId) {
+    return (
+      String(ticket.assigneeId).toLowerCase() ===
+      String(currentUser.user_id).toLowerCase()
+    );
+  }
+  if (currentUser?.email && ticket.assigneeEmail) {
+    return (
+      String(ticket.assigneeEmail).toLowerCase() ===
+      String(currentUser.email).toLowerCase()
+    );
+  }
+  if (!ticket.assignee || ticket.assignee === "Chưa phân công") return false;
+  const targetName = currentUser?.full_name || fallbackName || "";
+  return Boolean(targetName && ticket.assignee === targetName);
+}
 
 function TicketFeedStatus({ state }) {
   if (state === "ready") return null;
@@ -212,578 +300,749 @@ function TriageBadge({ ticket }) {
     {ticket.sentimentScore != null && <strong>{ticket.sentimentScore}</strong>}
   </span>;
 }
-function AutoPilotBadge({ ticket }) {
-  if (!ticket.is_auto_resolved) return null;
-  return (
-    <span
-      style={{
-        background: "#dcfce7",
-        color: "#166534",
-        fontSize: 11,
-        fontWeight: 700,
-        padding: "2px 8px",
-        borderRadius: 99,
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 4,
-      }}
-      title="Ticket đã được AI tự động xử lý"
-    >
-       AI Auto-Pilot
-    </span>
-  );
-}
 
-
-function TriageDetails({ ticket, onReTriage }) {
-  const [retriaging, setRetriaging] = useState(false);
-
-  const handleReTriage = async () => {
-    if (!ticket?.id) return;
+function TriageDetails({ ticket }) {
+  const [retrieving, setRetrieving] = useState(false);
+  const [error, setError] = useState("");
+  const recheck = async () => {
+    setRetrieving(true);
+    setError("");
     try {
-      setRetriaging(true);
       await ticketService.reTriage(ticket.id);
-      if (onReTriage) onReTriage();
     } catch (err) {
-      alert("Lỗi khi phân tích AI: " + (err.response?.data?.message || err.message));
+      setError(err.response?.data?.message || "Chưa phân tích được ticket.");
     } finally {
-      setRetriaging(false);
+      setRetrieving(false);
     }
   };
-
   return <section className="ticket-detail-panel ai-triage-details" aria-label="Kết quả phân tích AI">
     <h3><Sparkles size={15} /> Kết quả phân tích AI</h3>
-    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 6 }}>
-      <TriageBadge ticket={ticket} />
-      <AutoPilotBadge ticket={ticket} />
-    </div>
-
-    {(!ticket.sentiment || ticket.aiStatus === "pending") && (
-      <button
-        type="button"
-        onClick={handleReTriage}
-        disabled={retriaging}
-        style={{
-          marginTop: 6,
-          marginBottom: 8,
-          padding: "5px 12px",
-          fontSize: "0.8rem",
-          fontWeight: 600,
-          borderRadius: 6,
-          background: "#6366f1",
-          color: "#fff",
-          border: "none",
-          cursor: "pointer",
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 6,
-        }}
-      >
-        <Sparkles size={13} /> {retriaging ? "Đang phân tích..." : "Kích hoạt AI phân tích lại"}
-      </button>
-    )}
-
+    <TriageBadge ticket={ticket} />
+    {['pending', 'failed'].includes(ticket.aiStatus) && !['closed', 'resolved'].includes(normalizeTicketStatus(ticket.status)) &&
+      <button type="button" onClick={recheck} disabled={retrieving}>{retrieving ? "Đang phân tích…" : "Phân tích lại (chỉ tạo nháp)"}</button>}
+    {error && <p role="alert">{error}</p>}
+    {ticket.autoPilotAction === 'auto_resolved' && <p>Auto-Pilot đã gửi phản hồi và giải quyết ticket.</p>}
+    {ticket.autoPilotAction === 'escalated_to_agent' && <p>Ticket được chuyển cho nhân viên xử lý.</p>}
     {ticket.aiReason && <p>{ticket.aiReason}</p>}
     {ticket.urgencyScore != null && <p>Mức khẩn cấp AI đánh giá · {ticket.urgencyScore}</p>}
     {ticket.aiKeywords?.length > 0 && <p>Dấu hiệu nhận diện · {ticket.aiKeywords.join(" · ")}</p>}
     {ticket.aiModel && <p className="ai-model-name">Model · {ticket.aiModel}</p>}
     {ticket.isAiBumped && <p className="ai-bump-label">AI đã nâng ưu tiên lên khẩn cấp</p>}
-    {ticket.is_auto_resolved && (
-      <div className="ticket-detail-panel-row">
-        <span>AI Auto-Pilot</span>
-        <strong style={{ color: "#166534" }}>
-             Đã tự động xử lý
-        </strong>
-      </div>
-    )}
-
   </section>;
 }
 
-function InboxScreen({ initialQuery = "", currentUser = null }) {
+function mergeConversationMessages(existing = [], incoming = []) {
+  const byId = new Map();
+  for (const item of [...existing, ...incoming]) {
+    if (!item || typeof item !== "object") continue;
+    const key =
+      item.message_id ||
+      `${item.sender_type || "msg"}-${item.created_at || ""}-${item.content || ""}`;
+    const prev = byId.get(key);
+    byId.set(key, {
+      ...prev,
+      ...item,
+      sender_name: item.sender_name || prev?.sender_name || null,
+      attachments: item.attachments ?? prev?.attachments ?? null,
+      deliveryWarning: item.deliveryWarning ?? prev?.deliveryWarning ?? null,
+    });
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const tA = parseDate(a.created_at)?.getTime() || 0;
+    const tB = parseDate(b.created_at)?.getTime() || 0;
+    return tA - tB;
+  });
+}
+
+function InboxScreen({ initialQuery = "", currentUser }) {
+  const userDisplay = getUserDisplay(currentUser);
+  const currentAgent = userDisplay.name;
+  const canAssign =
+    userDisplay.roleKey === "admin" || userDisplay.roleKey === "manager";
   const [feedState, setFeedState] = useState("loading");
   const [ticketList, setTicketList] = useState([]);
+  const [serverTotal, setServerTotal] = useState(0);
+  const [serverTotalPages, setServerTotalPages] = useState(1);
+  const [page, setPage] = useState(1);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [query, setQuery] = useState(initialQuery);
   const [activeFilter, setActiveFilter] = useState("Tất cả");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [priorityFilter, setPriorityFilter] = useState("ALL");
+  const [sentimentFilter, setSentimentFilter] = useState("ALL");
   const [selectedTicketId, setSelectedTicketId] = useState(null);
-  const [assignedTickets, setAssignedTickets] = useState({});
-  // Task 4.7 - Assign Modal
-  const [assignModalOpen, setAssignModalOpen] = useState(false);
-  const [availableAgents, setAvailableAgents] = useState([]);
-  const [selectedAgentId, setSelectedAgentId] = useState("");
-  const [assignmentMode, setAssignmentMode] = useState("manual"); // "manual" | "auto"
-  const [assignLoading, setAssignLoading] = useState(false);
-  const [assignError, setAssignError] = useState("");
-  const [ticketStatuses, setTicketStatuses] = useState({});
-  const [repliesByTicket, setRepliesByTicket] = useState({});
+  const [assignmentTicket, setAssignmentTicket] = useState(null);
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionFeedback, setActionFeedback] = useState(null);
   const [conversationMessages, setConversationMessages] = useState([]);
-  const [loadingConversation, setLoadingConversation] = useState(false);
+  const [conversationLoading, setConversationLoading] = useState(false);
+  const [conversationError, setConversationError] = useState(null);
+  const [sendingReply, setSendingReply] = useState(false);
   const [draft, setDraft] = useState("");
-  const [aiDraftOpen, setAiDraftOpen] = useState(true);
-  const [attachmentName, setAttachmentName] = useState("");
-  const attachmentRef = useRef(null);
-  const [sendLoading, setSendLoading] = useState(false);
-  const [sendError, setSendError] = useState("");
+  const [draftFromAi, setDraftFromAi] = useState(false);
+  const [aiDraftOpen, setAiDraftOpen] = useState(false);
+  const [aiDraftByTicket, setAiDraftByTicket] = useState({});
+  const [aiDraftLoading, setAiDraftLoading] = useState(false);
+  const [aiDraftError, setAiDraftError] = useState(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const socketClientRef = useRef(null);
+  const selectedTicketRef = useRef(null);
+  const composerTextareaRef = useRef(null);
   const timelineEndRef = useRef(null);
-
-  
-  // Check if user is agent (non-admin/manager)
-  const isAgent = currentUser?.role === "agent";
-
-  useEffect(() => {
-    if (!selectedTicketId) {
-      setConversationMessages([]);
-      return;
-    }
-
-    let isSubscribed = true;
-    let timer = null;
-
-    const fetchMessages = async () => {
-      try {
-        const res = await ticketService.getConversation(selectedTicketId);
-        const msgs = res?.messages || res?.data?.messages || [];
-        if (isSubscribed && msgs.length > 0) {
-          setConversationMessages(msgs);
-        }
-      } catch (err) {
-        console.warn("Lỗi tải lịch sử hội thoại:", err);
-      } finally {
-        if (isSubscribed) {
-          timer = setTimeout(fetchMessages, 3000);
-        }
-      }
-    };
-
-    setLoadingConversation(true);
-    fetchMessages().finally(() => {
-      if (isSubscribed) setLoadingConversation(false);
-    });
-
-    return () => {
-      isSubscribed = false;
-      if (timer) clearTimeout(timer);
-    };
-  }, [selectedTicketId]);
 
   useEffect(() => {
     if (selectedTicketId) {
       timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [selectedTicketId, conversationMessages.length, repliesByTicket]);
+  }, [selectedTicketId, conversationMessages.length]);
 
-  useEffect(() => setQuery(initialQuery), [initialQuery]);
+  useEffect(() => {
+    setQuery(initialQuery);
+    setPage(1);
+  }, [initialQuery]);
 
-  useEffect(() => watchTickets(
-    { limit: 50 },
-    (items) => {
-            const mapped = items.map((rt) => {
-              const custName =
-                rt.customer?.full_name ||
-                rt.customer_name ||
-                rt.customer?.name ||
-                "Khách hàng";
-              const rawInitials = custName
-                ? custName
-                    .trim()
-                    .split(/\s+/)
-                    .map((w) => w[0])
-                    .slice(-2)
-                    .join("")
-                    .toUpperCase()
-                : "KH";
-              const firstMsg =
-                rt.description ||
-                rt.messages?.[0]?.content ||
-                rt.messages?.[rt.messages.length - 1]?.content ||
-                "";
-              const attachment =
-                rt.messages?.[0]?.attachments ||
-                rt.messages?.find((m) => m.attachments)?.attachments ||
-                rt.attachment_url ||
-                null;
-              return {
-                ...getTicketTriage(rt),
-                id: rt.ticket_code || rt.id || `#TK-${String(rt.id).slice(0, 4)}`,
-                customer: custName,
-                initials: rawInitials || "KH",
-                email: rt.customer?.email || rt.customer_email || "customer@example.com",
-                phone: rt.customer?.phone || rt.customer_phone || "+84 900 000 000",
-                company: rt.customer?.company || "Khách hàng cá nhân",
-                plan: rt.customer?.plan || "Gói tiêu chuẩn",
-                subject: rt.subject || "Yêu cầu hỗ trợ",
-                channel:
-                  rt.channel?.channel_type === "telegram" || rt.channel_type === "telegram"
-                    ? "Telegram"
-                    : rt.channel?.channel_type === "email" || rt.channel_type === "email"
-                      ? "Email"
-                      : "Web Form",
-                channelTone:
-                  rt.channel?.channel_type === "telegram" || rt.channel_type === "telegram"
-                    ? "indigo"
-                    : rt.channel?.channel_type === "email" || rt.channel_type === "email"
-                      ? "sky"
-                      : "teal",
-                priority: rt.is_urgent_bumped
-                  ? " AI Urgent (Priority Bump)"
-                  : rt.priority === "urgent"
-                    ? "Khẩn cấp"
-                    : rt.priority === "high"
-                      ? "High"
-                      : "Normal",
-                  is_auto_resolved: rt.is_auto_resolved ?? false,
-                  auto_pilot_action: rt.auto_pilot_action ?? null,
+  const effectivePriorityParam =
+    priorityFilter !== "ALL" && priorityFilter !== "AI_BUMP"
+      ? priorityFilter
+      : activeFilter === "Khẩn cấp" && priorityFilter === "ALL"
+        ? "urgent"
+        : undefined;
+  const effectiveBumpedParam =
+    priorityFilter === "AI_BUMP" ? "true" : undefined;
+  const effectiveStatusParam =
+    statusFilter !== "ALL" ? statusFilter : undefined;
+  const effectiveSentimentParam =
+    sentimentFilter !== "ALL" ? sentimentFilter : undefined;
+  const effectiveSearchParam = query.trim() || undefined;
+  const effectiveAssignedAgentId =
+    activeFilter === "Của tôi" && currentUser?.user_id
+      ? currentUser.user_id
+      : undefined;
+  const effectiveUnassigned =
+    activeFilter === "Chưa phân công" ? "true" : undefined;
 
-                priorityTone:
-                  rt.is_urgent_bumped || rt.priority === "urgent"
-                    ? "urgent"
-                    : rt.priority === "high"
-                      ? "high"
-                      : "normal",
-                assignee: rt.assigned_agent?.full_name || rt.assignee?.name || rt.assignee_name || "",
-                status: getTicketStatus(rt.status),
-                created_at: rt.created_at || new Date().toISOString(),
-                time: formatRelativeTime(rt.created_at),
-                sla: calculateSla(rt.created_at, rt.is_urgent_bumped || rt.priority === "urgent").sla,
-                slaPercent: calculateSla(rt.created_at, rt.is_urgent_bumped || rt.priority === "urgent").slaPercent,
-                preview: firstMsg ? (firstMsg.slice(0, 75) + "...") : (rt.subject || "Yêu cầu hỗ trợ"),
-                message: firstMsg || rt.subject || "Khách hàng không để lại nội dung chi tiết.",
-                attachment,
-                draftReply:
-                  rt.ai_draft_reply ||
-                  "Chào bạn, cảm ơn bạn đã gửi yêu cầu. Chúng tôi đang xử lý và sẽ phản hồi sớm nhất có thể.",
-              };
-            });
-setTicketList(mapped);
-setFeedState("ready");
-}, () => setFeedState("error"),
-), []);
+  useEffect(
+    () =>
+      watchTickets(
+        {
+          page,
+          limit: 20,
+          status: effectiveStatusParam,
+          priority: effectivePriorityParam,
+          is_urgent_bumped: effectiveBumpedParam,
+          sentiment_label: effectiveSentimentParam,
+          search: effectiveSearchParam,
+          assigned_agent_id: effectiveAssignedAgentId,
+          unassigned: effectiveUnassigned,
+        },
+        (items, meta) => {
+          const mapped = items.map((rt) => {
+            const custName =
+              rt.customer?.full_name ||
+              rt.customer_name ||
+              rt.customer?.name ||
+              "Khách hàng";
+            const rawInitials = custName
+              ? custName
+                  .trim()
+                  .split(/\s+/)
+                  .map((w) => w[0])
+                  .slice(-2)
+                  .join("")
+                  .toUpperCase()
+              : "KH";
+            const sortedMsgs = Array.isArray(rt.messages)
+              ? [...rt.messages].sort(
+                  (a, b) =>
+                    (parseDate(a.created_at)?.getTime() || 0) -
+                    (parseDate(b.created_at)?.getTime() || 0),
+                )
+              : [];
+            const firstMsg =
+              rt.description ||
+              sortedMsgs[0]?.content ||
+              "";
+            const latestMsg =
+              sortedMsgs[sortedMsgs.length - 1]?.content ||
+              firstMsg;
+            const attachment =
+              sortedMsgs[0]?.attachments ||
+              sortedMsgs.find((m) => m.attachments)?.attachments ||
+              rt.attachment_url ||
+              null;
+            const apiStatus = normalizeTicketStatus(rt.status);
+            const apiPriority = normalizeTicketPriority(rt.priority);
+            const isUrgent =
+              Boolean(rt.is_urgent_bumped) || apiPriority === "urgent";
+            return {
+              ...getTicketTriage(rt),
+              id:
+                rt.ticket_code ||
+                rt.id ||
+                `#TK-${String(rt.id).slice(0, 4)}`,
+              ticketUuid: rt.ticket_id || rt.id || "",
+              customer: custName,
+              initials: rawInitials || "KH",
+              email:
+                rt.customer?.email ||
+                rt.customer_email ||
+                "customer@example.com",
+              phone:
+                rt.customer?.phone ||
+                rt.customer_phone ||
+                "+84 900 000 000",
+              company: rt.customer?.company || "Khách hàng cá nhân",
+              plan: rt.customer?.plan || "Gói tiêu chuẩn",
+              subject: rt.subject || "Yêu cầu hỗ trợ",
+              channel:
+                rt.channel?.channel_type === "telegram" ||
+                rt.channel_type === "telegram"
+                  ? "Telegram"
+                  : rt.channel?.channel_type === "email" ||
+                      rt.channel_type === "email"
+                    ? "Email"
+                    : "Web Form",
+              channelTone:
+                rt.channel?.channel_type === "telegram" ||
+                rt.channel_type === "telegram"
+                  ? "indigo"
+                  : rt.channel?.channel_type === "email" ||
+                      rt.channel_type === "email"
+                    ? "sky"
+                    : "teal",
+              priority: apiPriority,
+              priorityLabel: getTicketPriorityLabel(
+                apiPriority,
+                Boolean(rt.is_urgent_bumped),
+              ),
+              priorityTone: isUrgent
+                ? "urgent"
+                : apiPriority === "high"
+                  ? "high"
+                  : "normal",
+              status: apiStatus,
+              assigneeId:
+                rt.assigned_agent_id || rt.assigned_agent?.user_id || "",
+              assigneeEmail: rt.assigned_agent?.email || "",
+              assignee:
+                rt.assigned_agent?.full_name ||
+                rt.assignee?.name ||
+                rt.assignee_name ||
+                "",
+              created_at: rt.created_at || new Date().toISOString(),
+              time: formatRelativeTime(rt.created_at),
+              sla: calculateSla(rt.created_at, isUrgent).sla,
+              slaPercent: calculateSla(rt.created_at, isUrgent).slaPercent,
+              preview: latestMsg
+                ? latestMsg.slice(0, 75) + (latestMsg.length > 75 ? "..." : "")
+                : rt.subject || "Yêu cầu hỗ trợ",
+              message:
+                firstMsg ||
+                rt.subject ||
+                "Khách hàng không để lại nội dung chi tiết.",
+              attachment,
+              autoPilotAction: rt.auto_pilot_action,
+              draftReply: rt.ai_draft_reply ? String(rt.ai_draft_reply).trim() : "",
+            };
+          });
+          setTicketList(mapped.sort(sortTicketsUrgentFirst));
+          setServerTotal(meta?.total ?? mapped.length);
+          setServerTotalPages(Math.max(1, meta?.totalPages ?? 1));
+          setFeedState("ready");
+        },
+        () => setFeedState("error"),
+      ),
+    [
+      page,
+      effectiveStatusParam,
+      effectivePriorityParam,
+      effectiveBumpedParam,
+      effectiveSentimentParam,
+      effectiveSearchParam,
+      effectiveAssignedAgentId,
+      effectiveUnassigned,
+      refreshKey,
+    ],
+  );
 
   const selectedTicket = ticketList.find((t) => t.id === selectedTicketId);
-  const selectedStatus = selectedTicket
-    ? ticketStatuses[selectedTicket.id] ?? selectedTicket.status
-    : "OPEN";
+  selectedTicketRef.current = selectedTicket || null;
+  const selectedStatus = selectedTicket ? selectedTicket.status : "open";
+  const selectedTicketUuid = selectedTicket?.ticketUuid || "";
 
-  const visibleTickets = ticketList.filter((ticket) => {
-    const assignedTo = assignedTickets[ticket.id] ?? ticket.assignee;
-    const matchesQuery =
-      `${ticket.id} ${ticket.customer} ${ticket.subject} ${ticket.channel}`
-        .toLowerCase()
-        .includes(query.toLowerCase());
-    const matchesFilter =
-      activeFilter === "Khẩn cấp"
-        ? ticket.priorityTone === "urgent"
-        : activeFilter === "Chưa phân công"
-          ? !assignedTo
-          : activeFilter === "Của tôi"
-            ? assignedTo === currentAgent
-            : true;
-    return matchesQuery && matchesFilter;
-  });
-
-  const sendReply = async (event) => {
-    event.preventDefault();
-    if (!draft.trim() || !selectedTicketId) return;
-
-    setSendLoading(true);
-    setSendError("");
-
-    try {
-      // Gọi API thật — gửi ra Email/Telegram/Web
-      await ticketService.sendReply(
-        selectedTicketId,
-        draft.trim(),
-        false  // is_ai_draft = false khi agent tự gõ
-      );
-
-      // Cập nhật ngay tin nhắn từ Database để hiển thị realtime
-      try {
-        const res = await ticketService.getConversation(selectedTicketId);
-        const msgs = res?.messages || res?.data?.messages || [];
-        if (msgs.length > 0) {
-          setConversationMessages(msgs);
-        } else {
-          setConversationMessages((prev) => [
-            ...prev,
-            {
-              message_id: `temp-${Date.now()}`,
-              sender_type: "agent",
-              sender_name: currentUser?.full_name || "Nhân viên CSKH",
-              content: draft.trim(),
-              created_at: new Date().toISOString(),
-            },
-          ]);
-        }
-      } catch {
-        setConversationMessages((prev) => [
-          ...prev,
-          {
-            message_id: `temp-${Date.now()}`,
-            sender_type: "agent",
-            sender_name: currentUser?.full_name || "Nhân viên CSKH",
-            content: draft.trim(),
-            created_at: new Date().toISOString(),
-          },
-        ]);
-      }
-
-      setRepliesByTicket((current) => ({
-        ...current,
-        [selectedTicketId]: [
-          ...(current[selectedTicketId] ?? []),
-          draft.trim(),
-        ],
-      }));
-
-      setDraft("");
-      setAttachmentName("");
-    } catch (error) {
-      setSendError(
-        error.response?.data?.message ||
-        error.message ||
-        "Gửi phản hồi thất bại. Vui lòng kiểm tra lại quyền hạn hoặc kết nối."
-      );
-    } finally {
-      setSendLoading(false);
-    }
-  };
-
-  /**
- * Task 4.7 - Mở cửa sổ phân công Ticket cho Agent.
- * - Kiểm tra quyền (chỉ admin/manager được phép)
- * - Kiểm tra Ticket đang được chọn.
- * - Khởi tạo lại trạng thái Modal.
- * - Gọi API GET /tickets/agents để lấy Agent đang hoạt động.
- * - Hiển thị thông báo nếu tải danh sách thất bại.
- */
-  const openAssignModal = async () => {
-    // Không thực hiện nếu user là agent
-    if (isAgent) {
-      setAssignError("Chỉ admin/manager mới có quyền phân công ticket");
+  // Task 5.5 — Nạp lịch sử hội thoại gộp kênh từ API GET /tickets/:id/conversation
+  useEffect(() => {
+    if (!selectedTicketId) {
+      setConversationMessages([]);
+      setConversationError(null);
+      setConversationLoading(false);
       return;
     }
-    
-    // Không thực hiện nếu chưa chọn Ticket
-    if (!selectedTicket) return;
-    // Xóa lỗi, Agent đã chọn, danh sách Agent cũ, đặt lại chế độ
-    setAssignError("");
-    setSelectedAgentId("");
-    setAssignmentMode("manual");
-    setAvailableAgents([]);
-    setAssignModalOpen(true);
-    setAssignLoading(true);
+    let cancelled = false;
+    const controller = new AbortController();
+    setConversationLoading(true);
+    setConversationError(null);
 
-    try {
-    // Gọi Backend để lấy danh sách Agent đang hoạt động
-      const agents = await ticketService.getActiveAgents();
-    // Cập nhật danh sách Agent hiển thị trong Modal
-      setAvailableAgents(agents);
-    } catch (error) {
-      // Hiển thị lỗi nếu API thất bại
-      setAssignError(
-        error.response?.data?.message ||
-        "Không thể tải danh sách Agent"
-      );
-    } finally {
-      // Kết thúc trạng thái đang tải
-      setAssignLoading(false);
-    }
-  };
-  /**
- * Task 4.7 - Xác nhận phân công Ticket cho Agent.
- * - Kiểm tra Ticket và Agent đã chọn.
- * - Gọi API PATCH /tickets/:id/assign của Task 4.2 (thủ công)
- *   hoặc POST /tickets/:id/assign-auto (tự động round-robin)
- * - Cập nhật giao diện sau khi Backend lưu thành công.
- * - Hiển thị lỗi nếu phân công thất bại.
- */
-  const confirmAssignment = async () => {
-  if (!selectedTicket || assignLoading) return;
-  
-  // Ở chế độ manual, phải chọn agent
-  if (assignmentMode === "manual" && !selectedAgentId) return;
-  
-  setAssignLoading(true);
-  setAssignError("");
+    const loadConversation = async () => {
+      try {
+        const firstPage = await ticketService.getConversation(
+          selectedTicketId,
+          { page: 1, limit: 100 },
+          { signal: controller.signal },
+        );
+        let allMsgs = Array.isArray(firstPage?.messages)
+          ? firstPage.messages
+          : [];
+        const totalPages = Number(firstPage?.totalPages || 1);
+        for (let p = 2; p <= Math.min(totalPages, 10); p += 1) {
+          if (cancelled) return;
+          const nextPage = await ticketService.getConversation(
+            selectedTicketId,
+            { page: p, limit: 100 },
+            { signal: controller.signal },
+          );
+          if (Array.isArray(nextPage?.messages)) {
+            allMsgs = [...allMsgs, ...nextPage.messages];
+          }
+        }
+        if (!cancelled) {
+          setConversationMessages((prev) =>
+            mergeConversationMessages(
+              prev.filter(
+                (item) =>
+                  item.deliveryWarning ||
+                  allMsgs.some((m) => m.message_id === item.message_id),
+              ),
+              allMsgs,
+            ),
+          );
+          setConversationLoading(false);
+        }
+      } catch (err) {
+        if (cancelled || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
+          return;
+        }
+        setConversationError(
+          err?.response?.data?.message ||
+            "Không tải được đầy đủ lịch sử hội thoại. Đang hiển thị nội dung tóm tắt.",
+        );
+        setConversationLoading(false);
+      }
+    };
 
-  try {
-    let result;
-    
-    if (assignmentMode === "auto") {
-      // Gọi API tự động round-robin
-      result = await ticketService.assignTicketAuto(selectedTicket.id);
-    } else {
-      // Gọi API phân công thủ công
-      result = await ticketService.assignTicket(
-        selectedTicket.id,
-        selectedAgentId
-      );
-    }
+    void loadConversation();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selectedTicketId]);
 
-    // Dùng tên agent từ RESPONSE API làm nguồn chính
-    // thay vì tìm trong availableAgents (có thể lỗi thời)
-    const assignedName =
-      result?.data?.assigned_agent?.full_name ||
-      result?.assigned_agent?.full_name ||
-      availableAgents.find((a) => a.user_id === selectedAgentId)?.full_name ||
-      "Agent";
+  // Task 5.6 — Kết nối Socket.IO realtime tới namespace /ws
+  useEffect(() => {
+    const token =
+      typeof localStorage !== "undefined" ? localStorage.getItem("token") : null;
+    if (!token) return undefined;
 
-    // Cập nhật ticketList trực tiếp từ dữ liệu backend
-    // để polling lần sau không bị ghi đè ngược lại
-    setTicketList((current) =>
-      current.map((t) =>
-        t.id === selectedTicket.id
-          ? { ...t, assignee: assignedName }
-          : t
-      )
-    );
+    const client = connectInboxSocket({
+      token,
+      onConnect: (isReconnect) => {
+        setWsConnected(true);
+        if (isReconnect) {
+          setRefreshKey((k) => k + 1);
+          const active = selectedTicketRef.current;
+          if (active?.id) {
+            ticketService
+              .getConversation(active.id, { page: 1, limit: 100 })
+              .then((res) => {
+                if (Array.isArray(res?.messages)) {
+                  setConversationMessages((prev) =>
+                    mergeConversationMessages(prev, res.messages),
+                  );
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      },
+      onDisconnect: () => {
+        setWsConnected(false);
+      },
+      onNewMessage: (payload) => {
+        const previewText = payload.content
+          ? payload.content.slice(0, 75) +
+            (payload.content.length > 75 ? "..." : "")
+          : "";
+        let matchedInList = false;
+        setTicketList((current) => {
+          const updated = current.map((item) => {
+            if (
+              (payload.ticket_id && item.ticketUuid === payload.ticket_id) ||
+              (payload.ticket_code && item.id === payload.ticket_code)
+            ) {
+              matchedInList = true;
+              return {
+                ...item,
+                preview: previewText || item.preview,
+              };
+            }
+            return item;
+          });
+          return updated.sort(sortTicketsUrgentFirst);
+        });
+        if (!matchedInList) {
+          setRefreshKey((k) => k + 1);
+        }
 
-    // Xóa state ghi đè cũ của ticket này (nếu có)
-    // để từ đây dùng ticket.assignee từ ticketList làm nguồn duy nhất
-    setAssignedTickets((current) => {
-      const next = { ...current };
-      delete next[selectedTicket.id];
-      return next;
+        const active = selectedTicketRef.current;
+        if (
+          active &&
+          ((payload.ticket_id && active.ticketUuid === payload.ticket_id) ||
+            (payload.ticket_code && active.id === payload.ticket_code))
+        ) {
+          setConversationMessages((prev) =>
+            mergeConversationMessages(prev, [
+              {
+                message_id: payload.message_id,
+                sender_type: payload.sender_type || "customer",
+                sender_name:
+                  payload.sender_type === "customer" ? active.customer : null,
+                content: payload.content || "",
+                created_at: payload.created_at || new Date().toISOString(),
+                is_ai_draft: Boolean(payload.is_ai_draft),
+              },
+            ]),
+          );
+        }
+      },
+      onTicketUpdated: (payload) => {
+        let matched = false;
+        let assigneeChanged = false;
+        setTicketList((current) => {
+          const next = current.map((item) => {
+            if (
+              (payload.ticket_id && item.ticketUuid === payload.ticket_id) ||
+              (payload.ticket_code && item.id === payload.ticket_code)
+            ) {
+              matched = true;
+              const nextStatus = payload.status
+                ? normalizeTicketStatus(payload.status)
+                : item.status;
+              const nextPriority = payload.priority
+                ? normalizeTicketPriority(payload.priority)
+                : item.priority;
+              const nextBumped =
+                payload.is_urgent_bumped !== undefined
+                  ? Boolean(payload.is_urgent_bumped)
+                  : Boolean(item.isAiBumped);
+              const isUrgent = nextBumped || nextPriority === "urgent";
+              if (
+                payload.assigned_agent_id !== undefined &&
+                payload.assigned_agent_id !== item.assigneeId
+              ) {
+                assigneeChanged = true;
+              }
+              return {
+                ...item,
+                status: nextStatus,
+                priority: nextPriority,
+                isAiBumped: nextBumped,
+                priorityLabel: getTicketPriorityLabel(nextPriority, nextBumped),
+                priorityTone: isUrgent
+                  ? "urgent"
+                  : nextPriority === "high"
+                    ? "high"
+                    : "normal",
+                assigneeId:
+                  payload.assigned_agent_id !== undefined
+                    ? payload.assigned_agent_id || ""
+                    : item.assigneeId,
+                assignee:
+                  payload.assigned_agent_id === null ? "" : item.assignee,
+              };
+            }
+            return item;
+          });
+          return next.sort(sortTicketsUrgentFirst);
+        });
+        if (!matched || assigneeChanged) {
+          setRefreshKey((k) => k + 1);
+        }
+      },
+      onTriageCompleted: (payload) => {
+        setTicketList((current) => {
+          const next = current.map((item) => {
+            if (
+              (payload.ticket_id && item.ticketUuid === payload.ticket_id) ||
+              (payload.ticket_code && item.id === payload.ticket_code)
+            ) {
+              const triage = getTicketTriage({
+                sentiment_label: payload.sentiment_label,
+                urgency_score: payload.urgency_score,
+                is_urgent_bumped: payload.is_urgent_bumped,
+                ai_triage_status: "completed",
+              });
+              const nextPriority = payload.is_urgent_bumped
+                ? "urgent"
+                : item.priority;
+              const isUrgent =
+                Boolean(payload.is_urgent_bumped) || nextPriority === "urgent";
+              return {
+                ...item,
+                ...triage,
+                priority: nextPriority,
+                priorityLabel: getTicketPriorityLabel(
+                  nextPriority,
+                  Boolean(payload.is_urgent_bumped),
+                ),
+                priorityTone: isUrgent
+                  ? "urgent"
+                  : nextPriority === "high"
+                    ? "high"
+                    : "normal",
+              };
+            }
+            return item;
+          });
+          return next.sort(sortTicketsUrgentFirst);
+        });
+        setRefreshKey((k) => k + 1);
+      },
     });
 
-    setAssignModalOpen(false);
-  } catch (error) {
-    setAssignError(
-      error.response?.data?.message ||
-      error.message ||
-      "Phân công Ticket thất bại"
-    );
-  } finally {
-    setAssignLoading(false);
-  }
-};
+    socketClientRef.current = client;
+    if (selectedTicketRef.current?.ticketUuid) {
+      client.joinTicket(selectedTicketRef.current.ticketUuid);
+    }
 
+    return () => {
+      socketClientRef.current = null;
+      setWsConnected(false);
+      client.disconnect();
+    };
+  }, [currentUser?.user_id]);
 
-  const assignToMe = () => {
-    if (!selectedTicket) return;
-    setAssignedTickets((current) => ({
-      ...current,
-      [selectedTicket.id]: currentAgent,
-    }));
+  // Tham gia / rời phòng ticket:<UUID> khi mở hoặc đổi ticket
+  useEffect(() => {
+    const client = socketClientRef.current;
+    if (!client || !selectedTicketUuid) return undefined;
+    client.joinTicket(selectedTicketUuid);
+    return () => {
+      client.leaveTicket(selectedTicketUuid);
+    };
+  }, [selectedTicketUuid]);
+
+  const visibleTickets = ticketList
+    .filter((ticket) => {
+      const matchesFilter =
+        activeFilter === "Khẩn cấp"
+          ? ticket.priorityTone === "urgent"
+          : activeFilter === "Chưa phân công"
+            ? !ticket.assignee && !ticket.assigneeId
+            : activeFilter === "Của tôi"
+              ? isTicketAssignedToUser(ticket, currentUser, currentAgent)
+              : true;
+      const matchesStatus =
+        statusFilter === "ALL" || ticket.status === statusFilter;
+      const matchesPriority =
+        priorityFilter === "ALL"
+          ? true
+          : priorityFilter === "AI_BUMP"
+            ? Boolean(ticket.isAiBumped)
+            : priorityFilter === "urgent"
+              ? ticket.priorityTone === "urgent" || ticket.priority === "urgent"
+              : ticket.priority === priorityFilter;
+      const matchesSentiment =
+        sentimentFilter === "ALL" || ticket.sentiment === sentimentFilter;
+      return (
+        matchesFilter && matchesStatus && matchesPriority && matchesSentiment
+      );
+    })
+    .sort(sortTicketsUrgentFirst);
+
+  // Task 5.7 — Gọi API GET /tickets/:id/smart-reply lấy bản nháp AI thật
+  const handleGenerateAiDraft = async (forceRefresh = false) => {
+    if (!selectedTicket || aiDraftLoading) return;
+    const cached =
+      aiDraftByTicket[selectedTicket.id] ||
+      (selectedTicket.draftReply
+        ? { draft: selectedTicket.draftReply, model: selectedTicket.aiModel || null }
+        : null);
+
+    setAiDraftOpen(true);
+    setAiDraftError(null);
+    if (cached?.draft && !forceRefresh) {
+      return;
+    }
+
+    setAiDraftLoading(true);
+    try {
+      const result = await ticketService.getSmartReply(selectedTicket.id);
+      if (!result?.draft || !String(result.draft).trim()) {
+        throw new Error("AI không trả về nội dung gợi ý hợp lệ.");
+      }
+      setAiDraftByTicket((prev) => ({
+        ...prev,
+        [selectedTicket.id]: {
+          draft: String(result.draft).trim(),
+          model: result.model || null,
+          confidence: result.confidence ?? null,
+          based_on_similar: Boolean(result.based_on_similar),
+        },
+      }));
+    } catch (err) {
+      const status = err?.response?.status;
+      const serverMsg = err?.response?.data?.message;
+      let friendlyMsg =
+        (Array.isArray(serverMsg) ? serverMsg.join(". ") : serverMsg) ||
+        err?.message ||
+        "Không thể tạo gợi ý AI lúc này.";
+      if (status === 503) {
+        friendlyMsg =
+          "Dịch vụ gợi ý AI hiện chưa sẵn sàng (503). Vui lòng kiểm tra cấu hình hoặc hạn mức AI.";
+      } else if (status === 504 || err?.code === "ECONNABORTED") {
+        friendlyMsg = "Dịch vụ AI phản hồi quá chậm (504). Vui lòng thử lại.";
+      } else if (status === 502) {
+        friendlyMsg = "AI không tạo được bản nháp hợp lệ (502). Vui lòng thử lại.";
+      }
+      setAiDraftError(friendlyMsg);
+    } finally {
+      setAiDraftLoading(false);
+    }
   };
 
-  
+  // Task 5.4 & 5.5 — Gửi phản hồi qua POST /tickets/:id/reply
+  const sendReply = async (event) => {
+    event.preventDefault();
+    if (!selectedTicket || sendingReply) return;
+    const content = draft.trim();
+    if (!content) return;
+
+    setSendingReply(true);
+    setActionFeedback(null);
+    try {
+      const result = await ticketService.sendReply(selectedTicket.id, {
+        content,
+        is_ai_draft: draftFromAi,
+      });
+      const deliveryFailed = result?.delivered === false;
+      const warningNote = deliveryFailed
+        ? result?.delivery_note ||
+          `Đã lưu vào CSDL nhưng kênh ${result?.channel || selectedTicket.channel} chưa xác nhận gửi thành công.`
+        : null;
+
+      setConversationMessages((prev) =>
+        mergeConversationMessages(prev, [
+          {
+            message_id: result?.message_id || `local-${Date.now()}`,
+            sender_type: "agent",
+            sender_name: currentAgent,
+            content,
+            created_at: new Date().toISOString(),
+            is_ai_draft: draftFromAi,
+            deliveryWarning: warningNote,
+          },
+        ]),
+      );
+
+      setTicketList((current) =>
+        current.map((item) =>
+          item.id === selectedTicket.id
+            ? {
+                ...item,
+                preview:
+                  content.slice(0, 75) + (content.length > 75 ? "..." : ""),
+              }
+            : item,
+        ),
+      );
+
+      setDraft("");
+      setDraftFromAi(false);
+
+      if (deliveryFailed) {
+        setActionFeedback({
+          type: "warning",
+          text: `⚠️ Tin nhắn đã được lưu vào CSDL nhưng gửi qua kênh ${selectedTicket.channel} chưa thành công. ${result?.delivery_note || ""}`.trim(),
+        });
+      } else {
+        setActionFeedback({
+          type: "success",
+          text: `Đã lưu và gửi phản hồi qua kênh ${selectedTicket.channel}.`,
+        });
+      }
+    } catch (error) {
+      const msg =
+        error?.response?.data?.message ||
+        error?.message ||
+        "Không thể gửi phản hồi. Vui lòng thử lại.";
+      setActionFeedback({
+        type: "error",
+        text: Array.isArray(msg) ? msg.join(". ") : msg,
+      });
+    } finally {
+      setSendingReply(false);
+    }
+  };
+
+  const handleStatusUpdate = async (nextStatus) => {
+    if (!selectedTicket || actionLoading) return;
+    const normalized = normalizeTicketStatus(nextStatus);
+    setActionLoading(true);
+    setActionFeedback(null);
+    try {
+      const updated = await ticketService.updateTicket(selectedTicket.id, {
+        status: normalized,
+      });
+      const savedStatus = normalizeTicketStatus(
+        updated?.status || updated?.data?.status || normalized,
+      );
+      setTicketList((current) =>
+        current.map((item) =>
+          item.id === selectedTicket.id
+            ? { ...item, status: savedStatus }
+            : item,
+        ),
+      );
+      setRefreshKey((k) => k + 1);
+      setActionFeedback({
+        type: "success",
+        text: `Đã lưu trạng thái "${getTicketStatus(savedStatus)}" vào CSDL.`,
+      });
+    } catch (error) {
+      const msg =
+        error.response?.data?.message ||
+        error.message ||
+        "Không thể cập nhật trạng thái ticket.";
+      setActionFeedback({
+        type: "error",
+        text: Array.isArray(msg) ? msg.join(". ") : msg,
+      });
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleToggleStatus = () => {
+    if (!selectedTicket) return;
+    const nextStatus = selectedStatus === "closed" ? "open" : "closed";
+    void handleStatusUpdate(nextStatus);
+  };
+
+  const assignmentSaved = (updated) => {
+    setTicketList(current => current.map(ticket => ticket.id === assignmentTicket.id ? {
+      ...ticket,
+      assigneeId: updated.assigned_agent_id,
+      assignee: updated.assigned_agent?.full_name || '',
+      assigneeEmail: updated.assigned_agent?.email || '',
+    } : ticket));
+    setRefreshKey(key => key + 1);
+    setActionFeedback({ type: 'success', text: 'Đã lưu phân công ticket.' });
+  };
 
   return (
     <section className="unified-inbox">
-      {assignModalOpen && (
-    <div
-      role="presentation"
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(0, 0, 0, 0.5)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 1000,
-      }}
-    >
-      <div
-       role="dialog"
-        aria-modal="true"
-        aria-labelledby="assign-modal-title"
-        style={{
-         background: "white",
-          padding: 24,
-          borderRadius: 12,
-          width: "min(420px, 90vw)",
-        }}
-      >
-         <h3 id="assign-modal-title">Phân công Ticket</h3>
-
-       <p>Chọn Agent phụ trách Ticket {selectedTicket?.id}</p>
-
-        {/* Chế độ phân công */}
-        <div style={{ marginBottom: 16 }}>
-          <label style={{ display: "block", marginBottom: 8, fontSize: 13, fontWeight: 600 }}>
-            Chế độ phân công
-          </label>
-          <div style={{ display: "flex", gap: 12 }}>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13 }}>
-              <input
-                type="radio"
-                name="assignmentMode"
-                value="manual"
-                checked={assignmentMode === "manual"}
-                onChange={(e) => setAssignmentMode(e.target.value)}
-                disabled={assignLoading}
-              />
-              <span>Thủ công</span>
-            </label>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, cursor: "pointer", fontSize: 13 }}>
-              <input
-                type="radio"
-                name="assignmentMode"
-                value="auto"
-                checked={assignmentMode === "auto"}
-                onChange={(e) => setAssignmentMode(e.target.value)}
-                disabled={assignLoading}
-              />
-              <span>Tự động (Round-robin)</span>
-            </label>
-          </div>
-        </div>
-
-        {/* Agent selector - chỉ hiển thị khi ở chế độ thủ công */}
-        {assignmentMode === "manual" && (
-          <select
-            aria-label="Chọn Agent"
-            value={selectedAgentId}
-            onChange={(event) => setSelectedAgentId(event.target.value)}
-            disabled={assignLoading}
-            style={{ width: "100%", padding: 10, marginBottom: 12 }}
-          >
-            <option value="">-- Chọn Agent --</option>
-            {availableAgents.map((agent) => (
-              <option key={agent.user_id} value={agent.user_id}>
-              {agent.full_name}
-              </option>
-            ))}
-            </select>
-        )}
-
-         {assignError && (
-            <p role="alert" style={{ color: "#dc2626", marginBottom: 12 }}>
-          {assignError}
-            </p>
-          )}
-
-        {!assignLoading && assignmentMode === "manual" && availableAgents.length === 0 && !assignError && (
-          <p style={{ color: "#6b7280", fontSize: 13, marginBottom: 12 }}>Không có Agent đang hoạt động.</p>
-        )}
-
-        {assignmentMode === "auto" && !assignLoading && (
-          <p style={{ color: "#047857", fontSize: 13, marginBottom: 12 }}>
-            🔄 Hệ thống sẽ tự động chọn Agent tiếp theo theo thứ tự Round-robin.
-          </p>
-        )}
-
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-         <button
-          type="button"
-          disabled={assignLoading}
-          onClick={() => setAssignModalOpen(false)}
-          >
-          Hủy
-        </button>
-
-        <button
-          type="button"
-          disabled={assignLoading || (assignmentMode === "manual" && !selectedAgentId)}
-          onClick={confirmAssignment}
-        >
-          {assignLoading ? "Đang xử lý..." : "Xác nhận phân công"}
-        </button>
-      </div>
-    </div>
-  </div>
-)}
+      {assignmentTicket && canAssign && <AssignTicketModal key={assignmentTicket.id} ticket={assignmentTicket}
+        onClose={() => setAssignmentTicket(null)} onAssigned={assignmentSaved} />}
       {!selectedTicket ? (
         <div className="unified-queue">
           <div className="unified-queue-heading">
@@ -793,44 +1052,33 @@ setFeedState("ready");
               <p>Ưu tiên những cuộc hội thoại cần được xử lý ngay.</p>
             </div>
             <div className="queue-live-status">
-              <i /> Live queue <span>{ticketList.length} tickets</span>
+              <i className={wsConnected ? "ws-dot-online" : "ws-dot-reconnecting"} />{" "}
+              {wsConnected ? "Realtime Socket.IO" : "Live queue"}{" "}
+              <span>{serverTotal} tickets</span>
             </div>
           </div>
           <div className="unified-queue-toolbar">
-            <div className="unified-filter-tabs" role="tablist" aria-label="Lọc hàng đợi">
-              {[
-                ["Tất cả", String(ticketList.length)],
-                [
-                  "Khẩn cấp",
-                  String(ticketList.filter((t) => t.priorityTone === "urgent").length),
-                ],
-                [
-                  "Chưa phân công",
-                  String(
-                    ticketList.filter(
-                      (t) => !(assignedTickets[t.id] ?? t.assignee),
-                    ).length,
-                  ),
-                ],
-                [
-                  "Của tôi",
-                  String(
-                    ticketList.filter(
-                      (t) => (assignedTickets[t.id] ?? t.assignee) === currentAgent,
-                    ).length,
-                  ),
-                ],
-              ].map(([label, count]) => (
+            <div
+              className="unified-filter-tabs"
+              role="tablist"
+              aria-label="Lọc hàng đợi"
+            >
+              {["Tất cả", "Khẩn cấp", "Chưa phân công", "Của tôi"].map(label => (
                 <button
                   type="button"
                   role="tab"
                   aria-selected={activeFilter === label}
-                  className={activeFilter === label ? "unified-filter-active" : ""}
+                  className={
+                    activeFilter === label ? "unified-filter-active" : ""
+                  }
                   key={label}
-                  onClick={() => setActiveFilter(label)}
+                  onClick={() => {
+                    setActiveFilter(label);
+                    setPage(1);
+                  }}
                 >
                   {label === "Khẩn cấp" && <span aria-hidden="true">🔥 </span>}
-                  {label} <span className="unified-filter-count">{count}</span>
+                  {label} {activeFilter === label && <span className="unified-filter-count">{serverTotal}</span>}
                 </button>
               ))}
             </div>
@@ -840,25 +1088,123 @@ setFeedState("ready");
                 aria-label="Tìm trong hàng đợi"
                 placeholder="Tìm vé, khách hàng..."
                 value={query}
-                onChange={(event) => setQuery(event.target.value)}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setPage(1);
+                }}
               />
             </label>
           </div>
+          <div
+            className="advanced-filter-bar inbox-advanced-filter"
+            aria-label="Bộ lọc hàng đợi nâng cao"
+          >
+            <select
+              aria-label="Lọc trạng thái"
+              value={statusFilter}
+              onChange={(event) => {
+                setStatusFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="ALL">Trạng thái: Tất cả</option>
+              <option value="new">Mới (New)</option>
+              <option value="open">Đang mở (Open)</option>
+              <option value="pending">Đang chờ (Pending)</option>
+              <option value="resolved">Đã giải quyết (Resolved)</option>
+              <option value="closed">Đã đóng (Closed)</option>
+            </select>
+            <select
+              aria-label="Lọc độ ưu tiên"
+              value={priorityFilter}
+              onChange={(event) => {
+                setPriorityFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="ALL">Ưu tiên: Tất cả</option>
+              <option value="AI_BUMP">🔥 AI Urgent Bump</option>
+              <option value="urgent">Khẩn cấp (Urgent)</option>
+              <option value="high">Cao (High)</option>
+              <option value="medium">Trung bình (Normal)</option>
+              <option value="low">Thấp (Low)</option>
+            </select>
+            <select
+              aria-label="Lọc cảm xúc AI"
+              value={sentimentFilter}
+              onChange={(event) => {
+                setSentimentFilter(event.target.value);
+                setPage(1);
+              }}
+            >
+              <option value="ALL">Cảm xúc AI: Tất cả</option>
+              <option value="frustrated">😡 Bực bội / Tiêu cực</option>
+              <option value="neutral">😐 Trung tính</option>
+              <option value="positive">😊 Hài lòng / Tích cực</option>
+            </select>
+          </div>
+          {(statusFilter !== "ALL" ||
+            priorityFilter !== "ALL" ||
+            sentimentFilter !== "ALL") && (
+            <div className="active-filter-row inbox-active-filter-row">
+              {statusFilter !== "ALL" && (
+                <span className="active-filter-pill">
+                  Trạng thái: {getTicketStatus(statusFilter)}
+                </span>
+              )}
+              {priorityFilter !== "ALL" && (
+                <span className="active-filter-pill">
+                  Ưu tiên:{" "}
+                  {priorityFilter === "AI_BUMP"
+                    ? "🔥 AI Urgent Bump"
+                    : getTicketPriorityLabel(priorityFilter, false)}
+                </span>
+              )}
+              {sentimentFilter !== "ALL" && (
+                <span className="active-filter-pill">
+                  Cảm xúc:{" "}
+                  {sentimentFilter === "frustrated"
+                    ? "Bực bội"
+                    : sentimentFilter === "positive"
+                      ? "Hài lòng"
+                      : "Trung tính"}
+                </span>
+              )}
+              <span className="active-filter-count">
+                {serverTotal} ticket khớp
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setStatusFilter("ALL");
+                  setPriorityFilter("ALL");
+                  setSentimentFilter("ALL");
+                  setPage(1);
+                }}
+              >
+                <X size={13} /> Xóa tất cả bộ lọc
+              </button>
+            </div>
+          )}
           <TicketFeedStatus state={feedState} />
           <div className="unified-ticket-list">
             {visibleTickets.map((ticket) => {
-              const assignedPerson = assignedTickets[ticket.id] ?? ticket.assignee;
+              const assignedPerson = ticket.assignee;
               const member = getTeamMember(assignedPerson);
               return (
                 <button
                   type="button"
                   className={`unified-ticket-card ${
-                    ticket.priorityTone === "urgent" ? "unified-ticket-urgent" : ""
+                    ticket.priorityTone === "urgent"
+                      ? "unified-ticket-urgent"
+                      : ""
                   }`}
                   key={ticket.id}
                   onClick={() => {
                     setSelectedTicketId(ticket.id);
-                    setAiDraftOpen(true);
+                    setAiDraftOpen(Boolean(ticket.draftReply || aiDraftByTicket[ticket.id]));
+                    setAiDraftError(null);
+                    setActionFeedback(null);
                   }}
                 >
                   <span className="unified-ticket-topline">
@@ -881,17 +1227,23 @@ setFeedState("ready");
                   <span className="unified-ticket-person">
                     <Avatar
                       initials={ticket.initials}
-                      color={ticket.priorityTone === "urgent" ? "peach" : "mint"}
+                      color={
+                        ticket.priorityTone === "urgent" ? "peach" : "mint"
+                      }
                     />
                     <strong>{ticket.customer}</strong>
                   </span>
-                  <span className="unified-ticket-subject">{ticket.subject}</span>
-                  <span className="unified-ticket-preview">{ticket.preview}</span>
+                  <span className="unified-ticket-subject">
+                    {ticket.subject}
+                  </span>
+                  <span className="unified-ticket-preview">
+                    {ticket.preview}
+                  </span>
                   <span className="unified-ticket-bottom">
                     <span
                       className={`unified-priority-badge priority-tone-${ticket.priorityTone}`}
                     >
-                      {ticket.priority}
+                      {ticket.priorityLabel}
                     </span>
                     <TriageBadge ticket={ticket} />
                     <span className="unified-ticket-assignee">
@@ -904,29 +1256,87 @@ setFeedState("ready");
                     </span>
                     <span
                       className={`unified-ticket-status ${
-                        (ticketStatuses[ticket.id] ?? ticket.status) === "CLOSED"
-                          ? "is-closed"
-                          : ""
+                        ticket.status === "closed" ? "is-closed" : ""
                       }`}
                     >
-                      <i /> {ticketStatuses[ticket.id] ?? ticket.status}
+                      <i /> {getTicketStatus(ticket.status)}
                     </span>
                   </span>
                 </button>
               );
             })}
             {visibleTickets.length === 0 && (
-              <div className="unified-empty-state" style={{ padding: "3.5rem 1.5rem", textAlign: "center", color: "#6b7280" }}>
-                <Inbox size={42} style={{ margin: "0 auto 12px", opacity: 0.4, color: "#10b981" }} />
-                <h3 style={{ fontSize: "16px", fontWeight: "600", color: "#1f2937", marginBottom: "6px" }}>
+              <div
+                className="unified-empty-state"
+                style={{
+                  padding: "3.5rem 1.5rem",
+                  textAlign: "center",
+                  color: "#6b7280",
+                }}
+              >
+                <Inbox
+                  size={42}
+                  style={{
+                    margin: "0 auto 12px",
+                    opacity: 0.4,
+                    color: "#10b981",
+                  }}
+                />
+                <h3
+                  style={{
+                    fontSize: "16px",
+                    fontWeight: "600",
+                    color: "#1f2937",
+                    marginBottom: "6px",
+                  }}
+                >
                   Hàng đợi hiện đang trống
                 </h3>
-                <p style={{ fontSize: "13px", maxWidth: "420px", margin: "0 auto", lineHeight: "1.5" }}>
-                  Chưa có yêu cầu hỗ trợ nào trong hệ thống. Khi khách hàng gửi yêu cầu qua Web Portal, Email hoặc Telegram, vé mới sẽ tự động hiển thị tại đây.
+                <p
+                  style={{
+                    fontSize: "13px",
+                    maxWidth: "420px",
+                    margin: "0 auto",
+                    lineHeight: "1.5",
+                  }}
+                >
+                  Chưa có yêu cầu hỗ trợ nào khớp điều kiện. Khi khách hàng gửi
+                  yêu cầu qua Web Portal, Email hoặc Telegram, vé mới sẽ tự động
+                  hiển thị tại đây.
                 </p>
               </div>
             )}
           </div>
+          {serverTotalPages > 1 && (
+            <footer
+              className="ticket-pagination"
+              style={{ marginTop: "12px", padding: "10px 4px" }}
+            >
+              <span>
+                Trang {page} / {serverTotalPages} ({serverTotal} ticket)
+              </span>
+              <nav aria-label="Phân trang hộp thư">
+                <button
+                  type="button"
+                  className="pagination-arrow"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={15} /> Trước
+                </button>
+                <button
+                  type="button"
+                  className="pagination-arrow"
+                  disabled={page >= serverTotalPages}
+                  onClick={() =>
+                    setPage((p) => Math.min(serverTotalPages, p + 1))
+                  }
+                >
+                  Sau <ChevronRight size={15} />
+                </button>
+              </nav>
+            </footer>
+          )}
         </div>
       ) : (
         <div className="ticket-detail-view">
@@ -952,10 +1362,10 @@ setFeedState("ready");
             <div className="ticket-detail-actions">
               <span
                 className={`detail-status-pill ${
-                  selectedStatus === "CLOSED" ? "detail-status-closed" : ""
+                  selectedStatus === "closed" ? "detail-status-closed" : ""
                 }`}
               >
-                <i /> {selectedStatus}
+                <i /> {getTicketStatus(selectedStatus)}
               </span>
               <span
                 className={`detail-priority-pill ${
@@ -969,32 +1379,82 @@ setFeedState("ready");
                   ? "URGENT"
                   : selectedTicket.priority.toUpperCase()}
               </span>
-              <button
-                type="button"
-                className="detail-assign-button"
-                onClick={openAssignModal}
-                disabled={isAgent}
-                title={isAgent ? "Chỉ admin/manager mới có quyền phân công" : ""}
+              {canAssign && (
+                <button
+                  type="button"
+                  className="detail-assign-button"
+                  disabled={actionLoading}
+                  onClick={() => setAssignmentTicket(selectedTicket)}
+                >
+                  <UserRound size={15} />{" "}
+                  Phân công Agent
+                </button>
+              )}
+              <select
+                aria-label="Đổi trạng thái ticket"
+                className="detail-status-button"
+                disabled={actionLoading}
+                value={selectedStatus}
+                onChange={(e) => void handleStatusUpdate(e.target.value)}
               >
-                <UserRound size={15} /> Phân công Agent
-                
-              </button>
+                <option value="new">{getTicketStatus("new")}</option>
+                <option value="open">{getTicketStatus("open")}</option>
+                <option value="pending">{getTicketStatus("pending")}</option>
+                <option value="resolved">{getTicketStatus("resolved")}</option>
+                <option value="closed">{getTicketStatus("closed")}</option>
+              </select>
               <button
                 type="button"
                 className="detail-status-button"
-                onClick={() =>
-                  setTicketStatuses((current) => ({
-                    ...current,
-                    [selectedTicket.id]:
-                      selectedStatus === "OPEN" ? "CLOSED" : "OPEN",
-                  }))
+                disabled={actionLoading}
+                onClick={handleToggleStatus}
+              >
+                {selectedStatus === "closed" ? "Mở lại vé" : "Đóng vé"}
+              </button>
+              <span
+                className={`detail-ws-badge ${wsConnected ? "is-live" : "is-reconnecting"}`}
+                title={
+                  wsConnected
+                    ? "Đã kết nối WebSocket /ws nhận tin nhắn realtime"
+                    : "Đang tự động đồng bộ hàng đợi"
                 }
               >
-                {selectedStatus === "OPEN" ? "Đổi trạng thái" : "Mở lại vé"}{" "}
-                <ChevronDown size={14} />
-              </button>
+                <i /> {wsConnected ? "Realtime" : "Đồng bộ"}
+              </span>
             </div>
           </header>
+          {actionFeedback && (
+            <p
+              role={actionFeedback.type === "error" ? "alert" : "status"}
+              style={{
+                margin: "8px 20px 0",
+                padding: "8px 12px",
+                borderRadius: "8px",
+                fontSize: "13px",
+                background:
+                  actionFeedback.type === "error"
+                    ? "#fef2f2"
+                    : actionFeedback.type === "warning"
+                      ? "#fffbeb"
+                      : "#ecfdf5",
+                color:
+                  actionFeedback.type === "error"
+                    ? "#b91c1c"
+                    : actionFeedback.type === "warning"
+                      ? "#b45309"
+                      : "#047857",
+                border: `1px solid ${
+                  actionFeedback.type === "error"
+                    ? "#fecaca"
+                    : actionFeedback.type === "warning"
+                      ? "#fde68a"
+                      : "#a7f3d0"
+                }`,
+              }}
+            >
+              {actionFeedback.text}
+            </p>
+          )}
 
           <div className="ticket-detail-content">
             {/* CỘT TRÁI: TIMELINE HỘI THOẠI & SOẠN THẢO */}
@@ -1003,126 +1463,187 @@ setFeedState("ready");
                 <div className="timeline-date">
                   <span /> {formatDateHeader(selectedTicket.created_at)} <span />
                 </div>
+                {conversationError && (
+                  <p className="conversation-inline-warning" role="status">
+                    {conversationError}
+                  </p>
+                )}
                 {conversationMessages.length > 0 ? (
                   conversationMessages.map((msg, idx) => {
-                    const isCustomer = msg.sender_type === "customer";
-                    if (isCustomer) {
-                      return (
-                        <article className="customer-message" key={msg.message_id || `msg-${idx}`}>
-                          <Avatar initials={selectedTicket.initials} color="peach" />
-                          <div className="customer-message-content">
-                            <div className="customer-message-meta">
-                              <strong>{msg.sender_name || selectedTicket.customer}</strong>
-                              <time>{formatClockTime(msg.created_at)} · {selectedTicket.channel}</time>
-                            </div>
-                            <div className="customer-message-bubble">
-                              <p>{msg.content}</p>
-                              {msg.attachments && (
-                                <div className="customer-attachment-card" aria-label="Tệp đính kèm của khách hàng">
-                                  <div className="customer-attachment-head">
-                                    <Paperclip size={14} />
-                                    <span>TỆP ĐÍNH KÈM</span>
-                                  </div>
-                                  <div className="customer-attachment-file-wrap">
-                                    <FileText size={18} />
-                                    <span>{typeof msg.attachments === "string" ? msg.attachments : JSON.stringify(msg.attachments)}</span>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                            <span className="customer-message-time">{formatClockTime(msg.created_at)}</span>
-                          </div>
-                        </article>
-                      );
-                    } else {
-                      const isAutoPilot = msg.is_ai_draft || msg.content?.includes("🤖") || msg.content?.includes("Auto-Pilot");
+                    const msgAttachment =
+                      msg.attachments ||
+                      (idx === 0 && msg.sender_type === "customer"
+                        ? selectedTicket.attachment
+                        : null);
+                    if (msg.sender_type === "agent" || msg.sender_type === "ai") {
                       return (
                         <article
-                          className={`agent-message ${isAutoPilot ? "ai-autopilot-msg" : ""}`}
-                          key={msg.message_id || `msg-${idx}`}
+                          className="agent-message"
+                          key={msg.message_id || `${selectedTicket.id}-agent-${idx}`}
                         >
-                          <div className="agent-message-bubble" style={isAutoPilot ? { borderLeft: "3px solid #6366f1" } : {}}>
-                            {isAutoPilot ? (
-                              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4, color: "#6366f1", fontWeight: 600, fontSize: "0.82rem" }}>
-                                <Sparkles size={14} /> AI Auto-Pilot (Phản hồi tự động)
-                              </div>
-                            ) : (
-                              <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4, color: "#10b981", fontWeight: 600, fontSize: "0.82rem" }}>
-                                <span>{msg.sender_name || "Nhân viên CSKH"}</span>
-                              </div>
-                            )}
+                          <div className="agent-message-bubble">
+                            <div className="agent-message-head">
+                              <strong>{msg.sender_type === "ai" ? "AI Auto-Pilot" : msg.sender_name || "Nhân viên CSKH"}</strong>
+                              {msg.is_ai_draft && msg.sender_type !== "ai" && (
+                                <span className="agent-ai-draft-pill">
+                                  <Sparkles size={11} /> AI Draft
+                                </span>
+                              )}
+                            </div>
                             <p>{msg.content}</p>
-                            <time>{formatClockTime(msg.created_at)} · {isAutoPilot ? "AI Auto-Pilot" : "Đã gửi"}</time>
+                            <time
+                              className={
+                                msg.deliveryWarning ? "agent-time-warning" : ""
+                              }
+                              title={msg.deliveryWarning || undefined}
+                            >
+                              {formatClockTime(msg.created_at)} ·{" "}
+                              {msg.deliveryWarning
+                                ? "Đã lưu CSDL · Chưa gửi được kênh ngoài"
+                                : msg.sender_type === "ai" ? "Auto-Pilot · đã lưu phản hồi" : `Đã gửi (${selectedTicket.channel})`}
+                            </time>
                           </div>
                         </article>
                       );
                     }
-                  })
-                ) : (
-                  <>
-                    <article className="customer-message">
-                      <Avatar initials={selectedTicket.initials} color="peach" />
-                      <div className="customer-message-content">
-                        <div className="customer-message-meta">
-                          <strong>{selectedTicket.customer}</strong>
-                          <time>{formatClockTime(selectedTicket.created_at)} · {selectedTicket.channel}</time>
+                    if (msg.sender_type === "system") {
+                      return (
+                        <div
+                          className="timeline-system-note"
+                          key={msg.message_id || `${selectedTicket.id}-sys-${idx}`}
+                          role="status"
+                        >
+                          <Clock3 size={14} /> {msg.content}
                         </div>
-                        <div className="customer-message-bubble">
-                          <p>
-                            {selectedTicket.message ||
-                              selectedTicket.preview ||
-                              selectedTicket.subject ||
-                              "Khách hàng không để lại nội dung chi tiết."}
-                          </p>
-                          {selectedTicket.attachment && (
-                            <div
-                              className="customer-attachment-card"
-                              aria-label="Tệp đính kèm của khách hàng"
-                            >
-                              <div className="customer-attachment-head">
-                                <Paperclip size={14} />
-                                <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
-                              </div>
-                              {selectedTicket.attachment.startsWith("data:image/") ||
-                              /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(selectedTicket.attachment) ||
-                              (selectedTicket.attachment.startsWith("http") && !selectedTicket.attachment.endsWith(".pdf")) ? (
-                                <a
-                                  href={selectedTicket.attachment}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  title="Bấm để xem ảnh kích thước gốc"
-                                  className="customer-attachment-img-wrap"
-                                >
-                                  <img
-                                    src={selectedTicket.attachment}
-                                    alt="Ảnh đính kèm"
-                                    className="customer-attachment-img"
-                                  />
-                                </a>
-                              ) : (
-                                <div className="customer-attachment-file-wrap">
-                                  <FileText size={18} />
-                                  <span>{selectedTicket.attachment}</span>
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                        <span className="customer-message-time">{formatClockTime(selectedTicket.created_at)}</span>
-                      </div>
-                    </article>
-                    {(repliesByTicket[selectedTicket.id] ?? []).map((reply, index) => (
+                      );
+                    }
+                    return (
                       <article
-                        className="agent-message"
-                        key={`${selectedTicket.id}-reply-${index}`}
+                        className="customer-message"
+                        key={msg.message_id || `${selectedTicket.id}-cust-${idx}`}
                       >
-                        <div className="agent-message-bubble">
-                          <p>{reply}</p>
-                          <time>Vừa xong · Đã gửi</time>
+                        <Avatar initials={selectedTicket.initials} color="peach" />
+                        <div className="customer-message-content">
+                          <div className="customer-message-meta">
+                            <strong>
+                              {msg.sender_name || selectedTicket.customer}
+                            </strong>
+                            <time>
+                              {formatClockTime(msg.created_at)} ·{" "}
+                              {selectedTicket.channel}
+                            </time>
+                          </div>
+                          <div className="customer-message-bubble">
+                            <p>{msg.content}</p>
+                            {msgAttachment && (
+                              <div
+                                className="customer-attachment-card"
+                                aria-label="Tệp đính kèm của khách hàng"
+                              >
+                                <div className="customer-attachment-head">
+                                  <Paperclip size={14} />
+                                  <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
+                                </div>
+                                {msgAttachment.startsWith("data:image/") ||
+                                /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(
+                                  msgAttachment,
+                                ) ||
+                                (msgAttachment.startsWith("http") &&
+                                  !msgAttachment.endsWith(".pdf")) ? (
+                                  <a
+                                    href={msgAttachment}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title="Bấm để xem ảnh kích thước gốc"
+                                    className="customer-attachment-img-wrap"
+                                  >
+                                    <img
+                                      src={msgAttachment}
+                                      alt="Ảnh đính kèm"
+                                      className="customer-attachment-img"
+                                    />
+                                  </a>
+                                ) : (
+                                  <div className="customer-attachment-file-wrap">
+                                    <FileText size={18} />
+                                    <span>{msgAttachment}</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <span className="customer-message-time">
+                            {formatClockTime(msg.created_at)}
+                          </span>
                         </div>
                       </article>
-                    ))}
-                  </>
+                    );
+                  })
+                ) : (
+                  <article className="customer-message">
+                    <Avatar initials={selectedTicket.initials} color="peach" />
+                    <div className="customer-message-content">
+                      <div className="customer-message-meta">
+                        <strong>{selectedTicket.customer}</strong>
+                        <time>
+                          {formatClockTime(selectedTicket.created_at)} ·{" "}
+                          {selectedTicket.channel}
+                        </time>
+                      </div>
+                      <div className="customer-message-bubble">
+                        <p>
+                          {selectedTicket.message ||
+                            selectedTicket.preview ||
+                            selectedTicket.subject ||
+                            "Khách hàng không để lại nội dung chi tiết."}
+                        </p>
+                        {selectedTicket.attachment && (
+                          <div
+                            className="customer-attachment-card"
+                            aria-label="Tệp đính kèm của khách hàng"
+                          >
+                            <div className="customer-attachment-head">
+                              <Paperclip size={14} />
+                              <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
+                            </div>
+                            {selectedTicket.attachment.startsWith("data:image/") ||
+                            /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(
+                              selectedTicket.attachment,
+                            ) ||
+                            (selectedTicket.attachment.startsWith("http") &&
+                              !selectedTicket.attachment.endsWith(".pdf")) ? (
+                              <a
+                                href={selectedTicket.attachment}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Bấm để xem ảnh kích thước gốc"
+                                className="customer-attachment-img-wrap"
+                              >
+                                <img
+                                  src={selectedTicket.attachment}
+                                  alt="Ảnh đính kèm"
+                                  className="customer-attachment-img"
+                                />
+                              </a>
+                            ) : (
+                              <div className="customer-attachment-file-wrap">
+                                <FileText size={18} />
+                                <span>{selectedTicket.attachment}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <span className="customer-message-time">
+                        {formatClockTime(selectedTicket.created_at)}
+                      </span>
+                    </div>
+                  </article>
+                )}
+                {conversationLoading && conversationMessages.length === 0 && (
+                  <p className="conversation-loading-hint" role="status">
+                    Đang tải lịch sử hội thoại từ máy chủ…
+                  </p>
                 )}
                 <div className="timeline-system-note" role="status">
                   <Sparkles size={14} /><TriageBadge ticket={selectedTicket} />
@@ -1137,8 +1658,8 @@ setFeedState("ready");
                         : `Vé được tạo ${formatRelativeTime(selectedTicket.created_at)}`}
                     </strong>
                     <small>
-                      {(conversationMessages.some(m => m.sender_type === "agent") || (repliesByTicket[selectedTicket.id] ?? []).length > 0)
-                        ? "Đã có phản hồi"
+                      {conversationMessages.some((m) => m.sender_type === "agent" || m.sender_type === "ai")
+                        ? "Đã có phản hồi từ nhân viên CSKH"
                         : "Khách hàng đang chờ phản hồi đầu tiên"}
                     </small>
                   </span>
@@ -1147,53 +1668,116 @@ setFeedState("ready");
               </div>
 
               <div className="ticket-reply-area">
-                {aiDraftOpen && (
-                  <aside
-                    className="ai-auto-draft-card"
-                    aria-label="AI Auto-Draft Card"
-                  >
-                    <div className="ai-draft-heading">
-                      <span className="ai-draft-icon">
-                        <Sparkles size={16} />
-                      </span>
-                      <span>
-                        <strong>AI Auto-Draft</strong>
-                        <small>Gợi ý phản hồi · Chuyên nghiệp, đồng cảm</small>
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Đóng bản nháp AI"
-                        onClick={() => setAiDraftOpen(false)}
+                {(() => {
+                  const activeAiDraft =
+                    aiDraftByTicket[selectedTicket.id] ||
+                    (selectedTicket.draftReply
+                      ? {
+                          draft: selectedTicket.draftReply,
+                          model: selectedTicket.aiModel || null,
+                        }
+                      : null);
+                  return (
+                    aiDraftOpen && (
+                      <aside
+                        className="ai-auto-draft-card"
+                        aria-label="AI Auto-Draft Card"
                       >
-                        <X size={15} />
-                      </button>
-                    </div>
-                    <p>{selectedTicket.draftReply}</p>
-                    <button
-                      type="button"
-                      className="ai-apply-button"
-                      onClick={() => {
-                        setDraft(selectedTicket.draftReply);
-                        setAiDraftOpen(false);
-                      }}
-                    >
-                      <Sparkles size={15} /> 1-Click Apply &amp; Insert
-                    </button>
-                  </aside>
-                )}
+                        <div className="ai-draft-heading">
+                          <span className="ai-draft-icon">
+                            <Sparkles size={16} />
+                          </span>
+                          <span>
+                            <strong>AI Auto-Draft</strong>
+                            <small>
+                              {activeAiDraft?.model
+                                ? `Model · ${activeAiDraft.model} · Gợi ý chuẩn mực`
+                                : "Gợi ý phản hồi · Chuyên nghiệp, đồng cảm"}
+                            </small>
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Đóng bản nháp AI"
+                            onClick={() => setAiDraftOpen(false)}
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
+                        {aiDraftLoading ? (
+                          <p className="ai-draft-loading" role="status">
+                            Đang đọc ngữ cảnh hội thoại và tạo câu trả lời gợi ý từ AI…
+                          </p>
+                        ) : aiDraftError ? (
+                          <div className="ai-draft-error-box" role="alert">
+                            <p>{aiDraftError}</p>
+                            <button
+                              type="button"
+                              className="ai-retry-button"
+                              onClick={() => void handleGenerateAiDraft(true)}
+                            >
+                              Thử lại
+                            </button>
+                          </div>
+                        ) : activeAiDraft?.draft ? (
+                          <>
+                            <p>{activeAiDraft.draft}</p>
+                            <div className="ai-draft-actions">
+                              <button
+                                type="button"
+                                className="ai-apply-button"
+                                onClick={() => {
+                                  setDraft(activeAiDraft.draft);
+                                  setDraftFromAi(true);
+                                  setAiDraftOpen(false);
+                                  setTimeout(
+                                    () => composerTextareaRef.current?.focus(),
+                                    0,
+                                  );
+                                }}
+                              >
+                                <Sparkles size={15} /> 1-Click Apply &amp; Insert
+                              </button>
+                              <button
+                                type="button"
+                                className="ai-regenerate-button"
+                                onClick={() => void handleGenerateAiDraft(true)}
+                              >
+                                Tạo lại nháp
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <p className="ai-draft-loading">
+                            Nhấn nút bên dưới để AI sinh bản nháp phản hồi theo ngữ cảnh.
+                          </p>
+                        )}
+                      </aside>
+                    )
+                  );
+                })()}
                 <button
                   type="button"
                   className="generate-ai-draft"
-                  onClick={() => setAiDraftOpen((open) => !open)}
+                  disabled={aiDraftLoading}
+                  onClick={() => void handleGenerateAiDraft(false)}
                 >
-                  <Sparkles size={15} /> Generate AI Draft Reply
+                  <Sparkles size={15} />{" "}
+                  {aiDraftLoading
+                    ? "Đang tạo bản nháp AI..."
+                    : "Generate AI Draft Reply"}
                 </button>
                 <form className="unified-reply-composer" onSubmit={sendReply}>
                   <textarea
+                    ref={composerTextareaRef}
                     aria-label="Soạn phản hồi"
                     placeholder={`Trả lời ${selectedTicket.customer}...`}
+                    disabled={sendingReply}
                     value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setDraft(val);
+                      if (!val.trim()) setDraftFromAi(false);
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && !event.shiftKey) {
                         event.preventDefault();
@@ -1201,45 +1785,30 @@ setFeedState("ready");
                       }
                     }}
                   />
-                  {attachmentName && (
-                    <span className="composer-attachment-name">
-                      <Paperclip size={13} /> {attachmentName}
-                    </span>
-                  )}
-                  <input
-                    ref={attachmentRef}
-                    type="file"
-                    className="composer-file-input"
-                    onChange={(event) =>
-                      setAttachmentName(event.target.files?.[0]?.name ?? "")
-                    }
-                  />
                   <div className="unified-composer-actions">
                     <button
                       type="button"
                       className="unified-attach-button"
-                      aria-label="Đính kèm file"
-                      onClick={() => attachmentRef.current?.click()}
+                      aria-label="Đính kèm file (sắp hỗ trợ)"
+                      disabled
+                      title="Đính kèm tệp phản hồi sẽ được hỗ trợ ở phiên bản tiếp theo"
                     >
                       <Paperclip size={17} />
                     </button>
                     <span className="unified-composer-hint">
-                      Enter để gửi · Shift + Enter xuống dòng
+                      {draftFromAi
+                        ? "✨ Đang dùng bản nháp AI (có thể chỉnh sửa trước khi gửi)"
+                        : "Enter để gửi · Shift + Enter xuống dòng"}
                     </span>
                     <button
                       type="submit"
                       className="unified-send-button"
-                      disabled={!draft.trim() || sendLoading}
+                      disabled={!draft.trim() || sendingReply}
                     >
-                      <span>{sendLoading ? "Đang gửi..." : "Send Reply"}</span>
+                      <span>{sendingReply ? "Đang gửi..." : "Send Reply"}</span>
                       <Send size={15} />
                     </button>
                   </div>
-                  {sendError && (
-                    <div style={{ color: "#ef4444", fontSize: "0.85rem", marginTop: "8px", display: "flex", alignItems: "center", gap: "6px" }}>
-                      ⚠️ {sendError}
-                    </div>
-                  )}
                 </form>
               </div>
             </div>
@@ -1316,26 +1885,24 @@ setFeedState("ready");
                 <div className="ticket-detail-panel-row">
                   <span>Hiện tại</span>
                   <strong>
-                    {(assignedTickets[selectedTicket.id] ?? selectedTicket.assignee) || "Chưa phân công"}
+                    {selectedTicket.assignee || "Chưa phân công"}
                   </strong>
                 </div>
-                <label style={{ display: "block", marginTop: "10px" }}>
-                  <span style={{ fontSize: "10px", color: "#718078", fontWeight: 600 }}>
-                    Chuyển phân công (4 thành viên):
-                  </span>
-                  <button
-                       type="button"
-                       className="ticket-detail-assign-select"
-                       onClick={openAssignModal}
-                       disabled={isAgent}
-                       title={isAgent ? "Chỉ admin/manager mới có quyền phân công" : ""}
-                  >
-                    {assignedTickets[selectedTicket.id] ??
-                       selectedTicket.assignee ??
-                       "Chưa phân công"}
-                     {" · Đổi Agent"}
-                  </button>
-                </label>
+                {canAssign ? (
+                  <label style={{ display: "block", marginTop: "10px" }}>
+                    <span style={{ fontSize: "10px", color: "#718078", fontWeight: 600 }}>
+                      Chuyển phân công (Lưu CSDL):
+                    </span>
+                    <button type="button" className="ticket-detail-assign-select"
+                      disabled={actionLoading} onClick={() => setAssignmentTicket(selectedTicket)}>
+                      {selectedTicket.assignee || 'Chưa phân công'} · Đổi Agent
+                    </button>
+                  </label>
+                ) : (
+                  <p style={{ fontSize: "11px", color: "#6b7280", marginTop: "8px" }}>
+                    Chỉ Quản trị viên (Admin) hoặc Quản lý (Manager) mới có quyền phân công.
+                  </p>
+                )}
               </div>
             </aside>
           </div>
@@ -1531,6 +2098,7 @@ function HelpDrawer({ onClose }) {
 
 function Sidebar({
   active,
+  currentUser,
   onNavigate,
   open,
   onClose,
@@ -1539,6 +2107,7 @@ function Sidebar({
   onToggleTheme,
   stats = { total: 0, pending: 0 },
 }) {
+  const userDisplay = getUserDisplay(currentUser);
   const [helpOpen, setHelpOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
@@ -1704,45 +2273,78 @@ function Sidebar({
                 </button>
               ))}
               <span className="workspace-dropdown-divider" />
-              <button
-                className="workspace-action"
-                role="menuitem"
-                onClick={() => {
-                  setNewWorkspaceName("");
-                  setWorkspaceMenuOpen(false);
-                  setCreateWorkspaceOpen(true);
-                }}
-              >
-                <Plus size={15} /> Tạo không gian làm việc mới
-              </button>
-              <button
-                className="workspace-action"
-                role="menuitem"
-                onClick={() => {
-                  setWorkspaceMenuOpen(false);
-                  openSettings({ tab: "workspace" });
-                }}
-              >
-                <Settings size={15} /> Cài đặt không gian làm việc
-              </button>
-              <button
-                className="workspace-action workspace-upgrade-action"
-                role="menuitem"
-                onClick={() => {
-                  setWorkspaceMenuOpen(false);
-                  setPlansOpen(true);
-                }}
-              >
-                <Sparkles size={15} /> Nâng cấp gói dịch vụ{" "}
-                <ArrowRight size={14} />
-              </button>
+              {userDisplay.roleKey === "admin" ? (
+                <>
+                  <button
+                    className="workspace-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setNewWorkspaceName("");
+                      setWorkspaceMenuOpen(false);
+                      setCreateWorkspaceOpen(true);
+                    }}
+                  >
+                    <Plus size={15} /> Tạo không gian làm việc mới
+                  </button>
+                  <button
+                    className="workspace-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      openSettings({ tab: "workspace" });
+                    }}
+                  >
+                    <Settings size={15} /> Cài đặt không gian làm việc
+                  </button>
+                  <button
+                    className="workspace-action workspace-upgrade-action"
+                    role="menuitem"
+                    onClick={() => {
+                      setWorkspaceMenuOpen(false);
+                      setPlansOpen(true);
+                    }}
+                  >
+                    <Sparkles size={15} /> Nâng cấp gói dịch vụ{" "}
+                    <ArrowRight size={14} />
+                  </button>
+                </>
+              ) : (
+                <div
+                  style={{
+                    padding: "8px 12px",
+                    fontSize: "11px",
+                    color: "#6b7280",
+                    lineHeight: 1.4,
+                  }}
+                >
+                  Quyền hiện tại: <strong>{userDisplay.roleLabel}</strong>. Chỉ
+                  Quản trị viên mới được tạo hoặc nâng cấp Workspace.
+                </div>
+              )}
             </div>
           )}
         </div>
-        <p className="nav-caption">KHÔNG GIAN LÀM VIỆC</p>
+        <p className="nav-caption">
+          {userDisplay.roleKey === "admin"
+            ? "KHÔNG GIAN QUẢN TRỊ (ADMIN)"
+            : userDisplay.roleKey === "manager"
+              ? "KHÔNG GIAN QUẢN LÝ (MANAGER)"
+              : "BÀN LÀM VIỆC CSKH (AGENT)"}
+        </p>
         <nav className="nav-list" aria-label="Menu chính">
           {[
-            { label: "Dashboard", title: "Báo cáo", icon: LayoutDashboard },
+            ...(userDisplay.roleKey !== "agent"
+              ? [
+                  {
+                    label: "Dashboard",
+                    title:
+                      userDisplay.roleKey === "manager"
+                        ? "Giám sát SLA"
+                        : "Báo cáo",
+                    icon: LayoutDashboard,
+                  },
+                ]
+              : []),
             {
               label: "Unified Inbox",
               title: "Hộp thư",
@@ -1751,11 +2353,21 @@ function Sidebar({
             },
             {
               label: "Ticket List",
-              title: "Danh sách yêu cầu",
+              title:
+                userDisplay.roleKey === "manager"
+                  ? "Điều phối yêu cầu"
+                  : "Danh sách yêu cầu",
               icon: FileText,
               badge: stats?.total > 0 ? String(stats.total) : null,
             },
-            { label: "Settings", title: "Cài đặt", icon: Settings },
+            {
+              label: "Settings",
+              title:
+                userDisplay.roleKey === "agent"
+                  ? "Hồ sơ & Cài đặt"
+                  : "Cài đặt",
+              icon: Settings,
+            },
           ].map(({ label, title, icon: Icon, badge }) => (
             <button
               key={label}
@@ -1806,10 +2418,14 @@ function Sidebar({
               type="button"
               onClick={() => openSettings({ tab: "profile" })}
             >
-              <Avatar initials="NP" color="mint" title="Võ Ngọc Phú" />
+              <Avatar
+                initials={userDisplay.initials}
+                color={userDisplay.color}
+                title={userDisplay.name}
+              />
               <span className="profile-copy">
-                <strong>Võ Ngọc Phú</strong>
-                <small>Quản trị viên</small>
+                <strong>{userDisplay.name}</strong>
+                <small>{userDisplay.roleLabel}</small>
               </span>
             </button>
             <div className="profile-menu-anchor" ref={profileMenuRef}>
@@ -2006,10 +2622,10 @@ function Sidebar({
                         current.map((workspace) =>
                           workspace.id === selectedWorkspaceId
                             ? {
-                                ...workspace,
-                                plan: `Gói ${plan.name}`,
-                                planId: plan.id,
-                              }
+                              ...workspace,
+                              plan: `Gói ${plan.name}`,
+                              planId: plan.id,
+                            }
                             : workspace,
                         ),
                       );
@@ -2081,11 +2697,12 @@ function GlobalSearchModal({ onClose, onSelect }) {
     .slice(0, searchText ? 6 : 4)
     .map((rt) => {
       const code = rt.ticket_code || rt.id || `#TK-${String(rt.id).slice(0, 4)}`;
+      const apiStatus = normalizeTicketStatus(rt.status);
       return {
         id: `ticket-${code}`,
         type: "ticket",
         title: rt.subject || "Yêu cầu hỗ trợ",
-        detail: `${code} · ${rt.status === "CLOSED" ? "Đã giải quyết" : "Đang mở"}`,
+        detail: `${code} · ${getTicketStatus(apiStatus)}`,
         icon: FileText,
         destination: "Ticket List",
         search: code,
@@ -2257,6 +2874,7 @@ function GlobalSearchModal({ onClose, onSelect }) {
 
 function Header({
   onMenu,
+  currentUser,
   onLogout,
   onNavigate,
   onOpenSearch,
@@ -2266,6 +2884,7 @@ function Header({
   darkMode,
   sectionTitle,
 }) {
+  const userDisplay = getUserDisplay(currentUser);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const notificationsRef = useRef(null);
@@ -2417,10 +3036,15 @@ function Header({
               setAccountOpen((current) => !current);
             }}
           >
-            <Avatar initials="NP" color="mint" small title="Võ Ngọc Phú" />
+            <Avatar
+              initials={userDisplay.initials}
+              color={userDisplay.color}
+              small
+              title={userDisplay.name}
+            />
             <span className="topbar-user-copy">
-              <strong>Võ Ngọc Phú</strong>
-              <small>Quản trị viên</small>
+              <strong>{userDisplay.name}</strong>
+              <small>{userDisplay.roleLabel}</small>
             </span>
             <ChevronDown size={15} />
           </button>
@@ -2432,12 +3056,14 @@ function Header({
               >
                 <UserRound size={15} /> Hồ sơ của tôi
               </button>
-              <button
-                role="menuitem"
-                onClick={() => navigateSettings({ tab: "profile" })}
-              >
-                <Settings size={15} /> Cài đặt hệ thống
-              </button>
+              {userDisplay.roleKey === "admin" && (
+                <button
+                  role="menuitem"
+                  onClick={() => navigateSettings({ tab: "workspace" })}
+                >
+                  <Settings size={15} /> Cài đặt hệ thống
+                </button>
+              )}
               <button
                 role="menuitem"
                 onClick={() => {
@@ -2572,45 +3198,52 @@ function TicketTable({ onViewAll }) {
   useEffect(() => watchTickets(
     { limit: 5 },
     (items) => {
-            const mapped = items.map((rt) => {
-              const custName =
-                rt.customer?.full_name ||
-                rt.customer_name ||
-                rt.customer?.name ||
-                "Khách hàng";
-              const rawInitials = custName
-                ? custName
-                    .trim()
-                    .split(/\s+/)
-                    .map((w) => w[0])
-                    .slice(-2)
-                    .join("")
-                    .toUpperCase()
-                : "KH";
-              return {
-                ...getTicketTriage(rt),
-                id: rt.ticket_code || rt.id || `#TK-${String(rt.id).slice(0, 4)}`,
-                subject: rt.subject || "Yêu cầu hỗ trợ",
-                name: custName,
-                initials: rawInitials || "KH",
-                color: rt.is_urgent_bumped || rt.priority === "urgent" ? "peach" : "mint",
-                channel:
-                  rt.channel?.channel_type === "telegram" || rt.channel_type === "telegram"
-                    ? "Telegram"
-                    : rt.channel?.channel_type === "email" || rt.channel_type === "email"
-                      ? "Email"
-                      : "Web Form",
-                status: getTicketStatus(rt.status),
-                tone: rt.is_urgent_bumped || rt.priority === "urgent" ? "high" : rt.status === "CLOSED" ? "waiting" : "progress",
-                created_at: rt.created_at,
-                time: formatRelativeTime(rt.created_at),
-                assignee: rt.assigned_agent?.full_name || rt.assignee?.name || rt.assignee_name || "Chưa phân công",
-              };
-            });
-setRecentTickets(mapped);
-setFeedState("ready");
-}, () => setFeedState("error"),
-), []);
+      const mapped = items.map((rt) => {
+        const custName =
+          rt.customer?.full_name ||
+          rt.customer_name ||
+          rt.customer?.name ||
+          "Khách hàng";
+        const rawInitials = custName
+          ? custName
+            .trim()
+            .split(/\s+/)
+            .map((w) => w[0])
+            .slice(-2)
+            .join("")
+            .toUpperCase()
+          : "KH";
+        const apiStatus = normalizeTicketStatus(rt.status);
+        const apiPriority = normalizeTicketPriority(rt.priority);
+        return {
+          ...getTicketTriage(rt),
+          id: rt.ticket_code || rt.id || `#TK-${String(rt.id).slice(0, 4)}`,
+          subject: rt.subject || "Yêu cầu hỗ trợ",
+          name: custName,
+          initials: rawInitials || "KH",
+          color: rt.is_urgent_bumped || apiPriority === "urgent" ? "peach" : "mint",
+          channel:
+            rt.channel?.channel_type === "telegram" || rt.channel_type === "telegram"
+              ? "Telegram"
+              : rt.channel?.channel_type === "email" || rt.channel_type === "email"
+                ? "Email"
+                : "Web Form",
+          status: apiStatus,
+          tone:
+            rt.is_urgent_bumped || apiPriority === "urgent"
+              ? "high"
+              : ["resolved", "closed"].includes(apiStatus)
+                ? "waiting"
+                : "progress",
+          created_at: rt.created_at,
+          time: formatRelativeTime(rt.created_at),
+          assignee: rt.assigned_agent?.full_name || rt.assignee?.name || rt.assignee_name || "Chưa phân công",
+        };
+      });
+      setRecentTickets(mapped.sort(sortTicketsUrgentFirst));
+      setFeedState("ready");
+    }, () => setFeedState("error"),
+  ), []);
 
   return (
     <section className="panel ticket-panel">
@@ -2668,7 +3301,7 @@ setFeedState("ready");
                   <td>
                     <span className={`status status-${ticket.tone}`}>
                       <i />
-                      {ticket.status}
+                      {getTicketStatus(ticket.status)}
                     </span>
                   </td>
                   <td className="time-cell">{ticket.time}</td>
@@ -2698,35 +3331,48 @@ setFeedState("ready");
   );
 }
 
-const ticketStatuses = [
-  "Tất cả",
-  "Đang mở",
-  "Đang xử lý",
-  "Chờ phản hồi",
-  "Đã giải quyết",
+const ticketStatusOptions = [
+  { value: "ALL", label: "Tất cả" },
+  { value: "new", label: "Mới" },
+  { value: "open", label: "Đang mở" },
+  { value: "pending", label: "Đang chờ" },
+  { value: "resolved", label: "Đã giải quyết" },
+  { value: "closed", label: "Đã đóng" },
 ];
 
 const ticketStatusClasses = {
-  "Đang mở": "open",
-  "Đang xử lý": "progress",
-  "Chờ phản hồi": "waiting",
-  "Đã giải quyết": "resolved",
+  new: "open",
+  open: "open",
+  in_progress: "progress",
+  pending: "waiting",
+  resolved: "resolved",
+  closed: "resolved",
 };
 
 const ticketChannelIcons = {
   Email: Mail,
   "Web Form": Globe2,
+  Telegram: Send,
   Livechat: MessageCircle,
   Hotline: Headset,
 };
 
-function TicketManagement({ initialSearch = "" }) {
+function TicketManagement({ initialSearch = "", currentUser }) {
+  const userDisplay = getUserDisplay(currentUser);
+  const canAssign =
+    userDisplay.roleKey === "admin" || userDisplay.roleKey === "manager";
   const [feedState, setFeedState] = useState("loading");
-  const localRows = useRef(new Map());
-  const removedRows = useRef(new Set());
   const [rows, setRows] = useState([]);
+  const [serverTotal, setServerTotal] = useState(0);
+  const [serverTotalPages, setServerTotalPages] = useState(1);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [assignmentTicket, setAssignmentTicket] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
   const [search, setSearch] = useState(initialSearch);
-  const [filter, setFilter] = useState("Tất cả");
+  const [filter, setFilter] = useState("ALL");
+  const [priorityFilter, setPriorityFilter] = useState("ALL");
+  const [sentimentFilter, setSentimentFilter] = useState("ALL");
   const [page, setPage] = useState(1);
   const [openMenu, setOpenMenu] = useState(null);
   const [dialog, setDialog] = useState(null);
@@ -2734,80 +3380,126 @@ function TicketManagement({ initialSearch = "" }) {
   const [selectedId, setSelectedId] = useState(null);
   const [draft, setDraft] = useState({});
 
-  useEffect(() => setSearch(initialSearch), [initialSearch]);
+  useEffect(() => {
+    setSearch(initialSearch);
+    setPage(1);
+  }, [initialSearch]);
 
-  useEffect(() => watchTickets(
-    { limit: 50 },
-    (items) => {
-            const mapped = items.map((rt) => {
-              const custName =
-                rt.customer?.full_name ||
-                rt.customer_name ||
-                rt.customer?.name ||
-                "Khách hàng";
-              const rawInitials = custName
-                ? custName
-                    .trim()
-                    .split(/\s+/)
-                    .map((w) => w[0])
-                    .slice(-2)
-                    .join("")
-                    .toUpperCase()
-                : "KH";
-              const firstMsg =
-                rt.description ||
-                rt.messages?.[0]?.content ||
-                rt.messages?.[rt.messages.length - 1]?.content ||
-                "";
-              return {
-                ...getTicketTriage(rt),
-                id: rt.ticket_code || rt.id || `#TK-${String(rt.id).slice(0, 4)}`,
-                subject: rt.subject || "Yêu cầu hỗ trợ",
-                preview: firstMsg ? (firstMsg.slice(0, 75) + "...") : "Không có nội dung chi tiết",
-                customer: custName,
-                initials: rawInitials || "KH",
-                color: rt.is_urgent_bumped || rt.priority === "urgent" ? "peach" : "mint",
-                channel:
-                  rt.channel?.channel_type === "telegram" || rt.channel_type === "telegram"
-                    ? "Telegram"
-                    : rt.channel?.channel_type === "email" || rt.channel_type === "email"
-                      ? "Email"
-                      : "Web Form",
-                assignee: rt.assigned_agent?.full_name || rt.assignee?.name || rt.assignee_name || "Chưa phân công",
-                priority: rt.is_urgent_bumped
-                  ? "Khẩn cấp (AI Bump)"
-                  : rt.priority === "urgent"
-                    ? "Khẩn cấp"
-                    : rt.priority === "high"
-                      ? "Cao"
-                      : "Trung bình",
-                status: getTicketStatus(rt.status),
-                created_at: rt.created_at,
-                time: formatRelativeTime(rt.created_at),
-              };
-            });
-setRows(mapped.filter(row => !removedRows.current.has(row.id)).map(row => {
- const changes = localRows.current.get(row.id);
- return changes ? { ...row, ...changes, priority: row.isAiBumped ? row.priority : changes.priority } : row;
-}).concat([...localRows.current.values()].filter(row => row.id && !mapped.some(item => item.id === row.id) && !removedRows.current.has(row.id))));
-setFeedState("ready");
-}, () => setFeedState("error"),
-), []);
+  const effectiveStatusParam = filter !== "ALL" ? filter : undefined;
+  const effectivePriorityParam =
+    priorityFilter !== "ALL" && priorityFilter !== "AI_BUMP"
+      ? priorityFilter
+      : undefined;
+  const effectiveBumpedParam =
+    priorityFilter === "AI_BUMP" ? "true" : undefined;
+  const effectiveSentimentParam =
+    sentimentFilter !== "ALL" ? sentimentFilter : undefined;
+  const effectiveSearchParam = search.trim() || undefined;
+
+  useEffect(
+    () =>
+      watchTickets(
+        {
+          page,
+          limit: 10,
+          status: effectiveStatusParam,
+          priority: effectivePriorityParam,
+          is_urgent_bumped: effectiveBumpedParam,
+          sentiment_label: effectiveSentimentParam,
+          search: effectiveSearchParam,
+        },
+        (items, meta) => {
+          const mapped = items.map((rt) => {
+            const custName =
+              rt.customer?.full_name ||
+              rt.customer_name ||
+              rt.customer?.name ||
+              "Khách hàng";
+            const rawInitials = custName
+              ? custName
+                  .trim()
+                  .split(/\s+/)
+                  .map((w) => w[0])
+                  .slice(-2)
+                  .join("")
+                  .toUpperCase()
+              : "KH";
+            const firstMsg =
+              rt.description ||
+              rt.messages?.[0]?.content ||
+              rt.messages?.[rt.messages.length - 1]?.content ||
+              "";
+            const apiStatus = normalizeTicketStatus(rt.status);
+            const apiPriority = normalizeTicketPriority(rt.priority);
+            return {
+              ...getTicketTriage(rt),
+              id:
+                rt.ticket_code ||
+                rt.id ||
+                `#TK-${String(rt.id).slice(0, 4)}`,
+              subject: rt.subject || "Yêu cầu hỗ trợ",
+              preview: firstMsg
+                ? firstMsg.slice(0, 75) + "..."
+                : "Không có nội dung chi tiết",
+              customer: custName,
+              customerEmail:
+                rt.customer?.email ||
+                rt.customer_email ||
+                "customer@example.com",
+              initials: rawInitials || "KH",
+              color:
+                rt.is_urgent_bumped || apiPriority === "urgent"
+                  ? "peach"
+                  : "mint",
+              channel:
+                rt.channel?.channel_type === "telegram" ||
+                rt.channel_type === "telegram"
+                  ? "Telegram"
+                  : rt.channel?.channel_type === "email" ||
+                      rt.channel_type === "email"
+                    ? "Email"
+                    : "Web Form",
+              assigneeId:
+                rt.assigned_agent_id || rt.assigned_agent?.user_id || "",
+              assignee:
+                rt.assigned_agent?.full_name ||
+                rt.assignee?.name ||
+                rt.assignee_name ||
+                "Chưa phân công",
+              priority: apiPriority,
+              priorityLabel: getTicketPriorityLabel(
+                apiPriority,
+                Boolean(rt.is_urgent_bumped),
+              ),
+              status: apiStatus,
+              created_at: rt.created_at,
+              time: formatRelativeTime(rt.created_at),
+            };
+          });
+          setRows(mapped.sort(sortTicketsUrgentFirst));
+          setServerTotal(meta?.total ?? mapped.length);
+          setServerTotalPages(Math.max(1, meta?.totalPages ?? 1));
+          setFeedState("ready");
+        },
+        () => setFeedState("error"),
+      ),
+    [
+      page,
+      effectiveStatusParam,
+      effectivePriorityParam,
+      effectiveBumpedParam,
+      effectiveSentimentParam,
+      effectiveSearchParam,
+      refreshKey,
+    ],
+  );
 
   const selectedTicket = rows.find((ticket) => ticket.id === selectedId);
-  const filteredRows = rows.filter((ticket) => {
-    const matchesFilter = filter === "Tất cả" || ticket.status === filter;
-    const searchableText = `${ticket.id} ${ticket.subject} ${ticket.preview} ${ticket.customer} ${ticket.priority} ${ticket.status} ${ticket.assignee}`;
-    return (
-      matchesFilter &&
-      searchableText.toLowerCase().includes(search.toLowerCase())
-    );
-  });
-  const totalCount = filteredRows.length;
-  const totalPages = Math.max(1, Math.ceil(totalCount / 10));
+  const totalCount = serverTotal;
+  const totalPages = Math.max(1, serverTotalPages);
   const visibleStart = totalCount === 0 ? 0 : (page - 1) * 10 + 1;
   const visibleEnd = Math.min(page * 10, totalCount);
-  const pageRows = filteredRows.slice((page - 1) * 10, page * 10);
+  const pageRows = rows;
   const pageNumbers =
     totalPages <= 4
       ? Array.from({ length: totalPages }, (_, index) => index + 1)
@@ -2825,59 +3517,119 @@ setFeedState("ready");
 
   const openCreateDialog = () => {
     setEditingId(null);
+    setFormError("");
     setDraft({
       subject: "",
       preview: "",
       customer: "",
+      customerEmail: "customer@example.com",
       initials: "",
       color: "lilac",
-      channel: "Email",
-      assignee: teamMembers[0].name,
-      priority: "Trung bình",
-      status: "Đang mở",
+      channel: "Web Form",
+      assigneeId: "",
+      assignee: "Chưa phân công",
+      priority: "medium",
+      status: "new",
     });
     setDialog("form");
   };
 
   const openEditDialog = (ticket) => {
     setEditingId(ticket.id);
-    setDraft({ ...ticket });
+    setFormError("");
+    setDraft({
+      ...ticket,
+      status: normalizeTicketStatus(ticket.status),
+      priority: normalizeTicketPriority(ticket.priority),
+    });
     setOpenMenu(null);
     setDialog("form");
   };
 
-  const saveTicket = (event) => {
+  const saveTicket = async (event) => {
     event.preventDefault();
-    const initials =
-      draft.initials.trim() || draft.customer.trim().slice(0, 2).toUpperCase();
-    const ticket = {
-      ...draft,
-      id: editingId ?? `#TK-${String(2852 + rows.length).padStart(4, "0")}`,
-      initials,
-      time: editingId
-        ? (rows.find((item) => item.id === editingId)?.time ?? "Vừa xong")
-        : "Vừa xong",
-    };
-    const changes = Object.fromEntries(
-      ["subject", "preview", "customer", "initials", "color", "channel", "assignee", "priority", "status"].map(field => [field, ticket[field]])
-    );
-    localRows.current.set(ticket.id, editingId ? changes : ticket);
-    setRows((current) =>
-      editingId
-        ? current.map((item) => (item.id === editingId ? ticket : item))
-        : [ticket, ...current],
-    );
-    setPage(1);
-    setDialog(null);
+    if (saving) return;
+    setSaving(true);
+    setFormError("");
+    try {
+      const apiStatus = normalizeTicketStatus(draft.status);
+      const apiPriority = normalizeTicketPriority(draft.priority);
+      if (editingId) {
+        await ticketService.updateTicket(editingId, {
+          status: apiStatus,
+          priority: apiPriority,
+        });
+        setRows((current) =>
+          current.map((item) =>
+            item.id === editingId
+              ? {
+                  ...item,
+                  status: apiStatus,
+                  priority: apiPriority,
+                  priorityLabel: getTicketPriorityLabel(
+                    apiPriority,
+                    Boolean(item.isAiBumped && apiPriority === "urgent"),
+                  ),
+                }
+              : item,
+          ),
+        );
+      } else {
+        const channelType =
+          draft.channel === "Email"
+            ? "email"
+            : draft.channel === "Telegram"
+              ? "telegram"
+              : "web";
+        const descText =
+          draft.preview?.trim().length >= 10
+            ? draft.preview.trim()
+            : `${draft.preview?.trim() || draft.subject?.trim() || "Yêu cầu hỗ trợ"} - chi tiết yêu cầu`;
+        await ticketService.createTicket({
+          customer_name: draft.customer?.trim() || "Khách hàng",
+          customer_email:
+            draft.customerEmail?.trim() || "customer@example.com",
+          subject:
+            draft.subject?.trim().length >= 5
+              ? draft.subject.trim()
+              : `${draft.subject?.trim() || "Hỗ trợ"} #ticket`,
+          description: descText,
+          channel_type: channelType,
+          priority: apiPriority,
+        });
+        setPage(1);
+      }
+      setRefreshKey((k) => k + 1);
+      setDialog(null);
+    } catch (error) {
+      const msg =
+        error.response?.data?.message ||
+        error.message ||
+        "Không thể lưu yêu cầu vào cơ sở dữ liệu.";
+      setFormError(Array.isArray(msg) ? msg.join(". ") : msg);
+    } finally {
+      setSaving(false);
+    }
   };
 
-  const removeTicket = () => {
-    removedRows.current.add(selectedId);
-    localRows.current.delete(selectedId);
-    setRows((current) => current.filter((ticket) => ticket.id !== selectedId));
-    setDialog(null);
-    setSelectedId(null);
-    setOpenMenu(null);
+  const closeTicketAction = async () => {
+    if (!selectedId || saving) return;
+    setSaving(true);
+    try {
+      await ticketService.updateTicket(selectedId, { status: "closed" });
+      setRefreshKey((k) => k + 1);
+      setDialog(null);
+      setSelectedId(null);
+      setOpenMenu(null);
+    } catch (error) {
+      const msg =
+        error.response?.data?.message ||
+        error.message ||
+        "Không thể đóng yêu cầu.";
+      setFormError(Array.isArray(msg) ? msg.join(". ") : msg);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const openDetails = (ticket) => {
@@ -2891,21 +3643,59 @@ setFeedState("ready");
       <div className="ticket-management-heading">
         <div>
           <div className="ticket-management-title-line">
-            <h1>Danh sách yêu cầu</h1>
-            <span className="ticket-total-badge">{rows.length} yêu cầu</span>
+            <h1>
+              {userDisplay.roleKey === "manager"
+                ? "Điều phối & Danh sách yêu cầu"
+                : "Danh sách yêu cầu"}
+            </h1>
+            <span className="ticket-total-badge">{serverTotal} yêu cầu</span>
           </div>
-          <p>Theo dõi, phân công và xử lý các yêu cầu hỗ trợ.</p>
+          <p>
+            {canAssign
+              ? "Theo dõi, phân công Agent (Thủ công / Round-robin) và điều chỉnh độ ưu tiên."
+              : "Chế độ Nhân viên CSKH: Xem danh sách và cập nhật trạng thái xử lý yêu cầu."}
+          </p>
         </div>
-        <button
-          className="primary-button ticket-create-button"
-          onClick={openCreateDialog}
-        >
-          <Plus size={16} /> Tạo yêu cầu mới
-        </button>
+        {canAssign && (
+          <button
+            className="primary-button ticket-create-button"
+            onClick={openCreateDialog}
+          >
+            <Plus size={16} /> Tạo yêu cầu mới
+          </button>
+        )}
       </div>
 
       <TicketFeedStatus state={feedState} />
       <section className="ticket-management-panel">
+      {assignmentTicket && canAssign && (
+        <AssignTicketModal
+          key={assignmentTicket.id}
+          ticket={assignmentTicket}
+          onClose={() => setAssignmentTicket(null)}
+          onAssigned={(updated) => {
+            const payload = updated?.data || updated;
+            const assignedName = payload?.assigned_agent?.full_name || "";
+            setRows((prev) =>
+              prev.map((row) =>
+                row.id === assignmentTicket.id
+                  ? {
+                      ...row,
+                      assigneeId: payload?.assigned_agent_id || row.assigneeId,
+                      assignee: assignedName || row.assignee,
+                    }
+                  : row,
+              ),
+            );
+            setRefreshKey((key) => key + 1);
+            showToast(
+              assignedName
+                ? `Đã phân công ${assignmentTicket.id} cho ${assignedName}`
+                : `Đã cập nhật phân công ${assignmentTicket.id}`,
+            );
+          }}
+        />
+      )}
         <div className="ticket-toolbar">
           <label className="ticket-search">
             <Search size={16} />
@@ -2922,7 +3712,10 @@ setFeedState("ready");
               <button
                 type="button"
                 aria-label="Xóa tìm kiếm"
-                onClick={() => setSearch("")}
+                onClick={() => {
+                  setSearch("");
+                  setPage(1);
+                }}
               >
                 <X size={14} />
               </button>
@@ -2938,28 +3731,102 @@ setFeedState("ready");
           role="tablist"
           aria-label="Lọc theo trạng thái"
         >
-          {ticketStatuses.map((status) => {
-            const count =
-              status === "Tất cả"
-                ? rows.length
-                : rows.filter((r) => r.status === status).length;
+          {ticketStatusOptions.map((opt) => {
             return (
               <button
-                key={status}
+                key={opt.value}
                 type="button"
                 role="tab"
-                aria-selected={filter === status}
-                className={filter === status ? "ticket-filter-active" : ""}
+                aria-selected={filter === opt.value}
+                className={filter === opt.value ? "ticket-filter-active" : ""}
                 onClick={() => {
-                  setFilter(status);
+                  setFilter(opt.value);
                   setPage(1);
                 }}
               >
-                {status} <span>{count}</span>
+                {opt.label} {filter === opt.value && <span>{serverTotal}</span>}
               </button>
             );
           })}
         </div>
+
+        <div
+          className="advanced-filter-bar ticket-advanced-filter"
+          aria-label="Bộ lọc ticket nâng cao"
+        >
+          <select
+            aria-label="Lọc độ ưu tiên"
+            value={priorityFilter}
+            onChange={(event) => {
+              setPriorityFilter(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="ALL">Ưu tiên: Tất cả</option>
+            <option value="AI_BUMP">🔥 AI Urgent Bump</option>
+            <option value="urgent">Khẩn cấp (Urgent)</option>
+            <option value="high">Cao (High)</option>
+            <option value="medium">Trung bình (Normal)</option>
+            <option value="low">Thấp (Low)</option>
+          </select>
+          <select
+            aria-label="Lọc cảm xúc AI"
+            value={sentimentFilter}
+            onChange={(event) => {
+              setSentimentFilter(event.target.value);
+              setPage(1);
+            }}
+          >
+            <option value="ALL">Cảm xúc AI: Tất cả</option>
+            <option value="frustrated">😡 Bực bội / Tiêu cực</option>
+            <option value="neutral">😐 Trung tính</option>
+            <option value="positive">😊 Hài lòng / Tích cực</option>
+          </select>
+        </div>
+
+        {(filter !== "ALL" ||
+          priorityFilter !== "ALL" ||
+          sentimentFilter !== "ALL") && (
+          <div className="active-filter-row">
+            {filter !== "ALL" && (
+              <span className="active-filter-pill">
+                Trạng thái: {getTicketStatus(filter)}
+              </span>
+            )}
+            {priorityFilter !== "ALL" && (
+              <span className="active-filter-pill">
+                Ưu tiên:{" "}
+                {priorityFilter === "AI_BUMP"
+                  ? "🔥 AI Urgent Bump"
+                  : getTicketPriorityLabel(priorityFilter, false)}
+              </span>
+            )}
+            {sentimentFilter !== "ALL" && (
+              <span className="active-filter-pill">
+                Cảm xúc:{" "}
+                {sentimentFilter === "frustrated"
+                  ? "Bực bội"
+                  : sentimentFilter === "positive"
+                    ? "Hài lòng"
+                    : "Trung tính"}
+              </span>
+            )}
+            <span className="active-filter-count">
+              {serverTotal} ticket khớp
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setFilter("ALL");
+                setPriorityFilter("ALL");
+                setSentimentFilter("ALL");
+                setPage(1);
+              }}
+            >
+              <X size={13} /> Xóa tất cả bộ lọc
+            </button>
+          </div>
+        )}
 
         <div className="ticket-management-scroll">
           <table className="ticket-management-table">
@@ -2978,14 +3845,18 @@ setFeedState("ready");
             <tbody>
               {pageRows.map((ticket) => {
                 const assignee = getTeamMember(ticket.assignee);
-                const ChannelIcon = ticketChannelIcons[ticket.channel] ?? Mail;
+                const ChannelIconComponent =
+                  ticketChannelIcons[ticket.channel] ?? Mail;
                 const priorityClass =
-                  ticket.isAiBumped || ticket.priority.startsWith("Khẩn cấp") ? "urgent" :
-                  ticket.priority === "Cao"
-                    ? "high"
-                    : ticket.priority === "Thấp"
-                      ? "low"
-                      : "medium";
+                  ticket.isAiBumped || ticket.priority === "urgent"
+                    ? "urgent"
+                    : ticket.priority === "high"
+                      ? "high"
+                      : ticket.priority === "low"
+                        ? "low"
+                        : "medium";
+                const statusClass =
+                  ticketStatusClasses[ticket.status] || "open";
                 return (
                   <tr key={ticket.id}>
                     <td>
@@ -3014,18 +3885,28 @@ setFeedState("ready");
                       <span
                         className={`management-channel channel-${ticket.channel.toLowerCase().replaceAll(" ", "-")}`}
                       >
-                        <ChannelIcon size={15} /> {ticket.channel}
+                        <ChannelIconComponent size={15} /> {ticket.channel}
                       </span>
                     </td>
                     <td>
                       <div className="management-person-cell management-assignee">
                         <Avatar
-                          initials={assignee.initials}
-                          color={assignee.color}
+                          initials={
+                            ticket.assignee &&
+                            ticket.assignee !== "Chưa phân công"
+                              ? assignee.initials
+                              : "?"
+                          }
+                          color={
+                            ticket.assignee &&
+                            ticket.assignee !== "Chưa phân công"
+                              ? assignee.color
+                              : "slate"
+                          }
                           small
-                          title={assignee.name}
+                          title={ticket.assignee || "Chưa phân công"}
                         />
-                        <span>{assignee.name}</span>
+                        <span>{ticket.assignee || "Chưa phân công"}</span>
                       </div>
                     </td>
                     <td>
@@ -3033,15 +3914,15 @@ setFeedState("ready");
                         className={`ticket-priority ticket-priority-${priorityClass}`}
                       >
                         <i />
-                        {ticket.priority}
+                        {ticket.priorityLabel}
                       </span>
                     </td>
                     <td>
                       <span
-                        className={`ticket-status ticket-status-${ticketStatusClasses[ticket.status]}`}
+                        className={`ticket-status ticket-status-${statusClass}`}
                       >
                         <i />
-                        {ticket.status}
+                        {getTicketStatus(ticket.status)}
                       </span>
                     </td>
                     <td>
@@ -3067,18 +3948,21 @@ setFeedState("ready");
                               <Eye size={15} /> Mở xem chi tiết
                             </button>
                             <button onClick={() => openEditDialog(ticket)}>
-                              <Pencil size={15} /> Chỉnh sửa
+                              <Pencil size={15} />{" "}
+                              {canAssign ? "Chỉnh sửa & Phân công" : "Cập nhật trạng thái"}
                             </button>
-                            <button
-                              className="ticket-action-danger"
-                              onClick={() => {
-                                setSelectedId(ticket.id);
-                                setOpenMenu(null);
-                                setDialog("delete");
-                              }}
-                            >
-                              <Trash2 size={15} /> Xóa yêu cầu
-                            </button>
+                            {canAssign && (
+                              <button
+                                className="ticket-action-danger"
+                                onClick={() => {
+                                  setSelectedId(ticket.id);
+                                  setOpenMenu(null);
+                                  setDialog("delete");
+                                }}
+                              >
+                                <Trash2 size={15} /> Đóng yêu cầu
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -3088,8 +3972,17 @@ setFeedState("ready");
               })}
               {pageRows.length === 0 && (
                 <tr>
-                  <td className="ticket-empty-cell" colSpan={8} style={{ textAlign: "center", padding: "3rem 1rem", color: "#6b7280" }}>
-                    Chưa có yêu cầu hỗ trợ nào trong hệ thống. Hãy tạo vé mới từ Web Portal hoặc gửi qua Email / Telegram.
+                  <td
+                    className="ticket-empty-cell"
+                    colSpan={8}
+                    style={{
+                      textAlign: "center",
+                      padding: "3rem 1rem",
+                      color: "#6b7280",
+                    }}
+                  >
+                    Chưa có yêu cầu hỗ trợ nào khớp điều kiện. Hãy tạo vé mới từ
+                    Web Portal hoặc gửi qua Email / Telegram.
                   </td>
                 </tr>
               )}
@@ -3161,12 +4054,12 @@ setFeedState("ready");
                 </span>
                 <h2 id="ticket-dialog-title">
                   {dialog === "delete"
-                    ? "Xóa yêu cầu?"
+                    ? "Đóng yêu cầu?"
                     : dialog === "details"
                       ? `Chi tiết ${selectedTicket?.id ?? "ticket"}`
                       : editingId
-                        ? "Chỉnh sửa yêu cầu"
-                        : "Tạo yêu cầu mới"}
+                        ? "Chỉnh sửa yêu cầu (Lưu CSDL)"
+                        : "Tạo yêu cầu mới (Lưu CSDL)"}
                 </h2>
               </div>
               <button
@@ -3177,12 +4070,33 @@ setFeedState("ready");
                 <X size={18} />
               </button>
             </header>
+            {formError && (
+              <p
+                role="alert"
+                style={{
+                  margin: "0 20px 10px",
+                  padding: "8px 12px",
+                  borderRadius: "8px",
+                  fontSize: "13px",
+                  background: "#fef2f2",
+                  color: "#b91c1c",
+                  border: "1px solid #fecaca",
+                }}
+              >
+                {formError}
+              </p>
+            )}
             {dialog === "form" ? (
               <form className="ticket-dialog-form" onSubmit={saveTicket}>
+                {canAssign && editingId && <button type="button" className="secondary-button"
+                  onClick={() => { setAssignmentTicket(rows.find(item => item.id === editingId)); setDialog(null); }}>
+                  Phân công Agent
+                </button>}
                 <label>
                   Tiêu đề yêu cầu
                   <input
                     required
+                    disabled={Boolean(editingId)}
                     value={draft.subject ?? ""}
                     onChange={(event) =>
                       setDraft({ ...draft, subject: event.target.value })
@@ -3191,15 +4105,16 @@ setFeedState("ready");
                   />
                 </label>
                 <label>
-                  Nội dung xem trước
+                  Nội dung mô tả
                   <textarea
                     required
+                    disabled={Boolean(editingId)}
                     rows={3}
                     value={draft.preview ?? ""}
                     onChange={(event) =>
                       setDraft({ ...draft, preview: event.target.value })
                     }
-                    placeholder="Tóm tắt nội dung khách hàng cần hỗ trợ"
+                    placeholder="Tóm tắt nội dung khách hàng cần hỗ trợ (tối thiểu 10 ký tự)"
                   />
                 </label>
                 <div className="ticket-dialog-form-grid">
@@ -3207,6 +4122,7 @@ setFeedState("ready");
                     Khách hàng
                     <input
                       required
+                      disabled={Boolean(editingId)}
                       value={draft.customer ?? ""}
                       onChange={(event) =>
                         setDraft({ ...draft, customer: event.target.value })
@@ -3215,68 +4131,64 @@ setFeedState("ready");
                     />
                   </label>
                   <label>
-                    Initial avatar
+                    Email khách hàng
                     <input
-                      maxLength={3}
-                      value={draft.initials ?? ""}
+                      type="email"
+                      required
+                      disabled={Boolean(editingId)}
+                      value={draft.customerEmail ?? "customer@example.com"}
                       onChange={(event) =>
-                        setDraft({ ...draft, initials: event.target.value })
+                        setDraft({
+                          ...draft,
+                          customerEmail: event.target.value,
+                        })
                       }
-                      placeholder="NA"
+                      placeholder="customer@example.com"
                     />
                   </label>
                   <label>
                     Kênh tiếp nhận
                     <select
-                      value={draft.channel}
+                      disabled={Boolean(editingId)}
+                      value={draft.channel || "Web Form"}
                       onChange={(event) =>
                         setDraft({ ...draft, channel: event.target.value })
                       }
                     >
-                      <option>Email</option>
-                      <option>Web Form</option>
-                      <option>Livechat</option>
-                      <option>Hotline</option>
+                      <option value="Web Form">Web Form</option>
+                      <option value="Email">Email</option>
+                      <option value="Telegram">Telegram</option>
                     </select>
                   </label>
+
                   <label>
-                    Người phụ trách
+                    Độ ưu tiên {!canAssign && "(Chỉ Admin/Manager)"}
                     <select
-                      value={draft.assignee}
-                      onChange={(event) =>
-                        setDraft({ ...draft, assignee: event.target.value })
-                      }
-                    >
-                      {teamMembers.map((member) => (
-                        <option key={member.initials} value={member.name}>
-                          {member.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    Độ ưu tiên
-                    <select
-                      value={draft.priority}
+                      disabled={!canAssign}
+                      value={normalizeTicketPriority(draft.priority)}
                       onChange={(event) =>
                         setDraft({ ...draft, priority: event.target.value })
                       }
                     >
-                      <option>Cao</option>
-                      <option>Trung bình</option>
-                      <option>Thấp</option>
+                      <option value="urgent">Khẩn cấp (Urgent)</option>
+                      <option value="high">Cao (High)</option>
+                      <option value="medium">Trung bình (Medium)</option>
+                      <option value="low">Thấp (Low)</option>
                     </select>
                   </label>
                   <label>
                     Trạng thái
                     <select
-                      value={draft.status}
+                      disabled={!editingId}
+                      value={normalizeTicketStatus(draft.status)}
                       onChange={(event) =>
                         setDraft({ ...draft, status: event.target.value })
                       }
                     >
-                      {ticketStatuses.slice(1).map((status) => (
-                        <option key={status}>{status}</option>
+                      {ticketStatusOptions.slice(1).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
                       ))}
                     </select>
                   </label>
@@ -3285,12 +4197,18 @@ setFeedState("ready");
                   <button
                     type="button"
                     className="ticket-secondary-button"
+                    disabled={saving}
                     onClick={() => setDialog(null)}
                   >
                     Hủy
                   </button>
-                  <button type="submit" className="primary-button">
-                    <Check size={15} /> Lưu yêu cầu
+                  <button
+                    type="submit"
+                    className="primary-button"
+                    disabled={saving}
+                  >
+                    <Check size={15} />{" "}
+                    {saving ? "Đang lưu CSDL..." : "Lưu yêu cầu"}
                   </button>
                 </footer>
               </form>
@@ -3315,11 +4233,11 @@ setFeedState("ready");
                   </div>
                   <div>
                     <dt>Độ ưu tiên</dt>
-                    <dd>{selectedTicket.priority}</dd>
+                    <dd>{selectedTicket.priorityLabel}</dd>
                   </div>
                   <div>
                     <dt>Trạng thái</dt>
-                    <dd>{selectedTicket.status}</dd>
+                    <dd>{getTicketStatus(selectedTicket.status)}</dd>
                   </div>
                   <div>
                     <dt>Thời gian</dt>
@@ -3344,21 +4262,25 @@ setFeedState("ready");
             ) : (
               <div className="ticket-delete-content">
                 <p>
-                  Yêu cầu <strong>{selectedTicket?.id}</strong> sẽ bị xóa khỏi
-                  danh sách mẫu.
+                  Yêu cầu <strong>{selectedTicket?.id}</strong> sẽ được chuyển
+                  sang trạng thái <strong>Đã đóng (closed)</strong> trong cơ sở
+                  dữ liệu.
                 </p>
                 <footer className="ticket-dialog-actions">
                   <button
                     className="ticket-secondary-button"
+                    disabled={saving}
                     onClick={() => setDialog(null)}
                   >
                     Giữ lại
                   </button>
                   <button
                     className="ticket-delete-button"
-                    onClick={removeTicket}
+                    disabled={saving}
+                    onClick={closeTicketAction}
                   >
-                    <Trash2 size={15} /> Xóa yêu cầu
+                    <Trash2 size={15} />{" "}
+                    {saving ? "Đang đóng..." : "Đóng yêu cầu"}
                   </button>
                 </footer>
               </div>
@@ -3367,6 +4289,83 @@ setFeedState("ready");
         </div>
       )}
     </div>
+  );
+}
+
+function RoleWorkspaceBanner({ currentUser, onNavigate }) {
+  const userDisplay = getUserDisplay(currentUser);
+  const roleKey = userDisplay.roleKey;
+  const config =
+    roleKey === "admin"
+      ? {
+          tone: "admin",
+          badge: "👑 KHÔNG GIAN QUẢN TRỊ VIÊN (ADMIN)",
+          desc: "Toàn quyền quản trị hệ thống, cấu hình kênh tiếp nhận (Web/Email/Telegram), quản lý thành viên & điều phối ticket.",
+          actions: [
+            {
+              label: "Phân quyền thành viên",
+              onClick: () => onNavigate("Settings", { tab: "team" }),
+            },
+            {
+              label: "Cấu hình kênh hỗ trợ",
+              onClick: () => onNavigate("Settings", { tab: "channels" }),
+            },
+          ],
+        }
+      : roleKey === "manager"
+        ? {
+            tone: "manager",
+            badge: "📊 KHÔNG GIAN QUẢN LÝ CSKH (MANAGER)",
+            desc: "Giám sát chỉ số SLA, theo dõi cảnh báo cảm xúc AI (Priority Bump) và phân công ticket (Thủ công / Round-robin) cho đội ngũ Agent.",
+            actions: [
+              {
+                label: "Điều phối Hộp thư",
+                onClick: () => onNavigate("Unified Inbox"),
+              },
+              {
+                label: "Xem đội ngũ Agent",
+                onClick: () => onNavigate("Settings", { tab: "team" }),
+              },
+            ],
+          }
+        : {
+            tone: "agent",
+            badge: "🎧 BÀN LÀM VIỆC NHÂN VIÊN CSKH (AGENT)",
+            desc: "Tập trung xử lý hội thoại khách hàng, sử dụng AI Auto-Draft Reply và cập nhật trạng thái ticket. (Đã ẩn Báo cáo Quản trị & khóa quyền Phân công).",
+            actions: [
+              {
+                label: "Hộp thư hỗ trợ",
+                onClick: () => onNavigate("Unified Inbox"),
+              },
+              {
+                label: "Hồ sơ cá nhân",
+                onClick: () => onNavigate("Settings", { tab: "profile" }),
+              },
+            ],
+          };
+
+  return (
+    <section
+      className={`role-workspace-banner role-banner-${config.tone}`}
+      aria-label={`Không gian vai trò ${userDisplay.roleLabel}`}
+    >
+      <div className="role-banner-copy">
+        <span className="role-banner-badge">{config.badge}</span>
+        <p>{config.desc}</p>
+      </div>
+      <div className="role-banner-actions">
+        {config.actions.map((action) => (
+          <button
+            key={action.label}
+            type="button"
+            className="role-banner-btn"
+            onClick={action.onClick}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+    </section>
   );
 }
 
@@ -3479,7 +4478,18 @@ function AuthPage({ mode, onLogin }) {
         <div className="auth-brand-copy">
           <span className="auth-kicker">KHÔNG GIAN HỖ TRỢ</span>
           <h1>Mọi cuộc trò chuyện, trong tầm tay.</h1>
-          <p>HelpDesk · Nền tảng chăm sóc khách hàng</p>
+          <p>Unified Inbox · AI Triage · Phân quyền theo vai trò</p>
+          <div className="auth-feature-list">
+            <span>
+              <Sparkles size={14} /> AI Triage cảm xúc &amp; ưu tiên
+            </span>
+            <span>
+              <ShieldCheck size={14} /> Quyền truy cập linh hoạt (Admin / Manager / Agent)
+            </span>
+            <span>
+              <Activity size={14} /> Cập nhật hàng đợi trực tiếp
+            </span>
+          </div>
         </div>
         <div className="auth-brand-footer">
           <span className="auth-status-dot" />
@@ -3565,8 +4575,9 @@ function AuthPage({ mode, onLogin }) {
                     value={role}
                     onChange={(event) => setRole(event.target.value)}
                   >
-                    <option value="support">Nhân viên CSKH</option>
-                    <option value="admin">Quản trị viên</option>
+                    <option value="agent">Nhân viên CSKH (Agent)</option>
+                    <option value="manager">Quản lý CSKH (Manager)</option>
+                    <option value="admin">Quản trị viên (Admin)</option>
                   </select>
                   <ChevronDown size={15} />
                 </span>
@@ -3656,6 +4667,37 @@ function AuthPage({ mode, onLogin }) {
             </button>
           </form>
 
+          {!isRegister && (
+            <div className="quick-login-panel">
+              <div className="quick-login-heading">
+                <span>Chọn nhanh tài khoản theo vai trò</span>
+                <small>RBAC 3 Vai trò</small>
+              </div>
+              {teamMembers.slice(0, 3).map((member) => (
+                <button
+                  className="quick-login-button"
+                  type="button"
+                  key={member.email}
+                  onClick={() => {
+                    setEmail(member.email);
+                    setError("");
+                    setNotice(`Đã chọn tài khoản ${member.roleLabel} (${member.email}). Nhập mật khẩu để đăng nhập.`);
+                    document.getElementById("authPassword")?.focus();
+                  }}
+                >
+                  <Avatar initials={member.initials} color={member.color} small />
+                  <span>
+                    <strong>{member.name}</strong>
+                    <small>
+                      {member.email} · {member.roleLabel}
+                    </small>
+                  </span>
+                  <ArrowRight size={15} />
+                </button>
+              ))}
+            </div>
+          )}
+
           <p className="auth-switch">
             {isRegister ? "Đã có tài khoản?" : "Chưa có tài khoản?"}{" "}
             <Link to={isRegister ? "/login" : "/register"}>
@@ -3717,6 +4759,9 @@ function App() {
         }
 
         setCurrentUser(response.data);
+        if (String(response.data.role || "").toLowerCase() === "agent") {
+          setActive("Unified Inbox");
+        }
       } catch (error) {
         if (cancelled) return;
 
@@ -3758,11 +4803,13 @@ function App() {
               res?.items ||
               [];
             if (Array.isArray(items)) {
-              const total = items.length;
-              const resolved = items.filter(
-                (t) => (t.status || "").toLowerCase() === "closed" || (t.status || "").toLowerCase() === "resolved",
+              const total = Number(
+                res?.total ?? res?.data?.total ?? items.length,
+              );
+              const resolved = items.filter((t) =>
+                ["resolved", "closed"].includes(normalizeTicketStatus(t.status)),
               ).length;
-              const pending = total - resolved;
+              const pending = Math.max(0, total - resolved);
               setDashboardStats({ total, resolved, pending });
             }
           })
@@ -3854,7 +4901,8 @@ function App() {
           setCurrentUser(user);
           setAuthChecking(false);
           setAuthCheckError("");
-          setActive("Dashboard");
+          const nextRole = String(user?.role || "").toLowerCase();
+          setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
           routeNavigate("/", { replace: true });
         }}
       />
@@ -3927,10 +4975,12 @@ function App() {
     navigate(result.destination, { search: result.search });
     setGlobalSearchOpen(false);
   };
+  const userDisplay = getUserDisplay(currentUser);
   return (
     <div className={`app-shell ${darkMode ? "app-shell-dark" : ""}`}>
       <Sidebar
         active={active}
+        currentUser={currentUser}
         onNavigate={navigate}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}
@@ -3942,6 +4992,7 @@ function App() {
       <main className="main-area">
         <Header
           onMenu={() => setSidebarOpen(true)}
+          currentUser={currentUser}
           onLogout={handleLogout}
           onNavigate={navigate}
           onOpenSearch={() => setGlobalSearchOpen(true)}
@@ -3954,25 +5005,37 @@ function App() {
             "Tổng quan"
           }
         />
-        {active === "Dashboard" ? (
+        <RoleWorkspaceBanner
+          currentUser={currentUser}
+          onNavigate={navigate}
+        />
+        {active === "Dashboard" && userDisplay.roleKey !== "agent" ? (
           <div className="dashboard-content">
             <div className="welcome-row">
               <div>
                 <div className="eyebrow">
                   <span />
-                  THỨ HAI, 14 THÁNG 10, 2024
+                  {userDisplay.roleKey === "admin"
+                    ? "TRUNG TÂM QUẢN TRỊ HỆ THỐNG · ADMIN"
+                    : "TRUNG TÂM GIÁM SÁT SLA & ĐIỀU PHỐI · MANAGER"}
                 </div>
                 <h1>
-                  Chào buổi sáng, Võ Ngọc Phú <span className="wave">✳</span>
+                  Chào buổi sáng, {userDisplay.name} <span className="wave">✳</span>
                 </h1>
-                <p>Đây là những gì đang diễn ra với nhóm hỗ trợ của bạn.</p>
+                <p>
+                  {userDisplay.roleKey === "admin"
+                    ? "Tổng quan toàn bộ hệ thống HelpDesk+, kênh tiếp nhận và trạng thái phân quyền."
+                    : "Giám sát tiến độ xử lý SLA, cảm xúc AI và điều phối hàng đợi cho đội ngũ CSKH."}
+                </p>
               </div>
               <button
                 className="primary-button"
                 onClick={() => navigate("Ticket List")}
               >
                 <Plus size={17} />
-                Tạo yêu cầu mới
+                {userDisplay.roleKey === "manager"
+                  ? "Điều phối yêu cầu"
+                  : "Tạo yêu cầu mới"}
               </button>
             </div>
             <section className="metrics-grid" aria-label="Chỉ số tổng quan">
@@ -4012,15 +5075,17 @@ function App() {
               <span>Cập nhật lần cuối: vừa xong</span>
             </footer>
           </div>
-        ) : active === "Unified Inbox" ? (
+        ) : active === "Unified Inbox" ||
+          (active === "Dashboard" && userDisplay.roleKey === "agent") ? (
           <InboxScreen initialQuery={inboxSearch} currentUser={currentUser} />
         ) : active === "Ticket List" ? (
-          <TicketManagement initialSearch={ticketSearch} />
+          <TicketManagement initialSearch={ticketSearch} currentUser={currentUser} />
         ) : active === "Settings" ? (
           <SettingsPage
             key={settingsRequest}
             defaultTab={settingsTab}
             focusPassword={focusPassword}
+            currentUser={currentUser}
           />
         ) : (
           <div className="dashboard-content section-content">

@@ -56,7 +56,7 @@ function setup(channelType = 'web') {
 
   // TelegramService.sendTelegramMessage — mock để không gọi Telegram API thật
   const telegramService = {
-    sendTelegramMessage: vi.fn().mockResolvedValue(true),
+    sendTelegramMessage: vi.fn().mockResolvedValue(undefined),
   };
 
   const config = {
@@ -72,15 +72,10 @@ function setup(channelType = 'web') {
 // EmailService và TelegramService không còn trong constructor — moduleRef.get() trả đúng service theo class
 const moduleRef = {
     get: vi.fn().mockImplementation((token: unknown) => {
+        // token là class constructor — so sánh trực tiếp
         if (token === EmailService) return emailService;
         if (token === TelegramService) return telegramService;
         return null;
-    }),
-    resolve: vi.fn().mockImplementation((token: unknown) => {
-        // token là class constructor — so sánh trực tiếp
-        if (token === EmailService) return Promise.resolve(emailService);
-        if (token === TelegramService) return Promise.resolve(telegramService);
-        return Promise.resolve(null);
     }),
 };
 
@@ -99,6 +94,13 @@ const service = new OutboundDispatcherService(
 // ─── Test cases ───────────────────────────────────────────────────────────────
 
 describe('OutboundDispatcherService.sendReply', () => {
+  it('rejects whitespace without storing or sending a reply', async () => {
+    const { service, messageRepo, gateway } = setup('web');
+    await expect(service.sendReply('TK-0002', 'agent-id', { content: '  \n' }))
+      .rejects.toMatchObject({ status: 400 });
+    expect(messageRepo.save).not.toHaveBeenCalled();
+    expect(gateway.emitNewMessage).not.toHaveBeenCalled();
+  });
 
   it('ném NotFoundException khi ticket không tồn tại', async () => {
     // ticketRepo.findOne trả null → ticket không có trong DB → 404
@@ -110,8 +112,8 @@ describe('OutboundDispatcherService.sendReply', () => {
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 
-  it('lưu tin nhắn vào DB, emit Socket.IO và gửi email khi kênh là web', async () => {
-    // Kênh web: lưu DB, emit realtime và gửi email phản hồi về Gmail khách đã điền trên Web Form
+  it('lưu tin nhắn vào DB và emit Socket.IO khi kênh là web', async () => {
+    // Kênh web: không gọi email/telegram, chỉ lưu DB và emit realtime
     const { service, messageRepo, emailService, telegramService, gateway } = setup('web');
 
     const result = await service.sendReply(
@@ -124,8 +126,8 @@ describe('OutboundDispatcherService.sendReply', () => {
     expect(messageRepo.save).toHaveBeenCalledOnce();
     // Phải emit realtime tới client qua Socket.IO
     expect(gateway.emitNewMessage).toHaveBeenCalledOnce();
-    // Gửi email phản hồi về cho khách, không gọi telegram
-    expect(emailService.sendEmail).toHaveBeenCalledOnce();
+    // Không gọi email hay telegram vì kênh là web
+    expect(emailService.sendEmail).not.toHaveBeenCalled();
     expect(telegramService.sendTelegramMessage).not.toHaveBeenCalled();
     // Kết quả trả về delivered = true
     expect(result.delivered).toBe(true);

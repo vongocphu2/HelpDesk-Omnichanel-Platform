@@ -5,10 +5,11 @@ import { Queue } from 'bullmq';
 import { AI_QUEUE_NAME, AI_JOB_TRIAGE } from './ai.constants.js';
 import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, IsNull, Repository } from 'typeorm';
 import { Ticket, TicketMessage } from '../../database/entities/index.js';
 import { TriageProviderService } from './triage-provider.service.js';
 import { shouldBumpPriority, TriageError } from './triage-result.js';
+import { TicketsGateway } from '../tickets/tickets.gateway.js';
 
 interface ClaimedTicket {
   ticket_id: string;
@@ -30,6 +31,7 @@ export class TicketTriageService implements OnModuleInit {
     private readonly messages: Repository<TicketMessage>,
     private readonly provider: TriageProviderService,
     private readonly config: ConfigService,
+    private readonly gateway: TicketsGateway,
     @InjectQueue(AI_QUEUE_NAME) private readonly queue: Queue,
   ) {}
 
@@ -56,8 +58,8 @@ export class TicketTriageService implements OnModuleInit {
     try {
       if (this.config.get<string>('ai.provider') === 'gemini') {
         // The committed ticket is the durable intake record, including when Redis was offline.
-        const pending: ClaimedTicket[] = await this.dataSource.query(`
-          SELECT t.ticket_id, t.ticket_code FROM tickets t
+        const pending: Pick<Ticket, 'ticket_id' | 'ticket_code' | 'ai_input_message_id'>[] = await this.dataSource.query(`
+          SELECT t.ticket_id, t.ticket_code, t.ai_input_message_id FROM tickets t
           WHERE t.ai_status = 'pending' AND t.status NOT IN ('resolved', 'closed')
             AND t.auto_pilot_action IS NULL
             AND (t.ai_next_attempt_at IS NULL OR t.ai_next_attempt_at <= now())
@@ -66,10 +68,10 @@ export class TicketTriageService implements OnModuleInit {
           ORDER BY t.ai_next_attempt_at NULLS FIRST, t.created_at, t.ticket_id LIMIT 20
         `);
         for (const ticket of pending) {
-          await this.queue.add(AI_JOB_TRIAGE, { ticketId: ticket.ticket_id, ticketCode: ticket.ticket_code }, {
-            jobId: `ai-triage-${ticket.ticket_id}`,
+          await this.queue.add(AI_JOB_TRIAGE, { ticketId: ticket.ticket_id, ticketCode: ticket.ticket_code, inputId: ticket.ai_input_message_id }, {
+            jobId: `ai-triage-${ticket.ai_input_message_id ?? ticket.ticket_id}`,
           });
-          await this.tickets.update({ ticket_id: ticket.ticket_id, ai_status: 'pending' }, {
+          await this.tickets.update({ ticket_id: ticket.ticket_id, ai_status: 'pending', ai_input_message_id: ticket.ai_input_message_id ?? IsNull() }, {
             ai_next_attempt_at: new Date(Date.now() + 60000),
           });
         }
@@ -90,7 +92,9 @@ export class TicketTriageService implements OnModuleInit {
             AND t.status NOT IN ('resolved', 'closed')
             AND EXISTS (SELECT 1 FROM ticket_messages m
                         WHERE m.ticket_id = t.ticket_id AND m.sender_type = 'customer')
-          ORDER BY t.created_at ASC, t.ticket_id ASC
+          -- Ưu tiên vé mới nhất để yêu cầu gấp vừa đến được gắn nhãn ngay,
+          -- không phải chờ hết các vé tồn cũ.
+          ORDER BY t.created_at DESC, t.ticket_id ASC
           FOR UPDATE OF t SKIP LOCKED LIMIT 1
         ), claimed AS (
           UPDATE tickets t SET ai_status = 'processing', ai_attempts = t.ai_attempts + 1,
@@ -117,7 +121,7 @@ export class TicketTriageService implements OnModuleInit {
     try {
       const message = await this.messages.findOne({
         where: { ticket_id: ticket.ticket_id, sender_type: 'customer' },
-        order: { created_at: 'ASC', message_id: 'ASC' },
+        order: { created_at: 'DESC', message_id: 'DESC' },
       });
       if (!message) throw new TriageError('AI_MISSING_MESSAGE', false);
       // Conservative pacing for local testing, including retries and other tickets.
@@ -161,11 +165,27 @@ export class TicketTriageService implements OnModuleInit {
           },
         )
         .setParameter('bump', bump)
+        .returning(['ticket_id', 'ticket_code', 'sentiment_label', 'urgency_score', 'is_urgent_bumped', 'priority'])
         .execute();
-      if (saved.affected)
+      if (saved.affected) {
+        const persisted = saved.raw[0];
+        this.gateway.emitTriageCompleted({
+          ticket_id: persisted.ticket_id,
+          ticket_code: persisted.ticket_code,
+          sentiment_label: persisted.sentiment_label,
+          urgency_score: persisted.urgency_score == null ? null : Number(persisted.urgency_score),
+          is_urgent_bumped: persisted.is_urgent_bumped,
+        });
+        this.gateway.emitTicketUpdated({
+          ticket_id: persisted.ticket_id,
+          ticket_code: persisted.ticket_code,
+          priority: persisted.priority,
+          is_urgent_bumped: persisted.is_urgent_bumped,
+        });
         this.logger.log(
           `[AI TRIAGE COMPLETED] ticket=${ticket.ticket_code}; sentiment=${result.sentiment}; urgent=${bump}`,
         );
+      }
     } catch (error) {
       const failure =
         error instanceof TriageError

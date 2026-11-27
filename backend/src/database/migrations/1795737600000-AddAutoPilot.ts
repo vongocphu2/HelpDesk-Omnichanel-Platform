@@ -6,7 +6,8 @@ export class AddAutoPilot1795737600000 implements MigrationInterface {
       ALTER TABLE tickets
         ADD COLUMN IF NOT EXISTS is_auto_resolved boolean NOT NULL DEFAULT false,
         ADD COLUMN IF NOT EXISTS auto_pilot_action varchar(20),
-        ADD COLUMN IF NOT EXISTS ai_draft_reply text;
+        ADD COLUMN IF NOT EXISTS ai_draft_reply text,
+        ADD COLUMN IF NOT EXISTS ai_input_message_id uuid;
       ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_chat_id varchar(50);
       CREATE TABLE IF NOT EXISTS knowledge_base (
         kb_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

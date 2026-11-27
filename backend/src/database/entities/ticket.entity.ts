@@ -86,6 +86,9 @@ export class Ticket {
     @Column({ type: 'boolean', default: false })
     is_auto_resolved: boolean;
 
+    @Column({ type: 'uuid', nullable: true })
+    ai_input_message_id: string | null;
+
     @Column({ type: 'varchar', length: 20, nullable: true })
     auto_pilot_action: string | null; // 'auto_resolved' | 'escalated_to_agent' | null
 

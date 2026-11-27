@@ -33,18 +33,17 @@ function setup() {
   const ticket = makeTicket();
 
   // ticketRepo.findOne trả về ticket giả
-  // ticketRepo.query dùng cho findSimilarResolved (pg_trgm) — mặc định trả rỗng
   const ticketRepo = {
     findOne: vi.fn().mockResolvedValue(ticket),
-    query: vi.fn().mockResolvedValue([]),
   };
 
   // messageRepo.find trả về 2 tin nhắn giả để build conversation context
   const messageRepo = {
     find: vi.fn().mockResolvedValue([
-      makeMessage('Tôi không thanh toán được, báo lỗi 500'),
       makeMessage('Chào bạn, chúng tôi đang xem xét', 'agent'),
+      makeMessage('Tôi không thanh toán được, báo lỗi 500'),
     ]),
+    findOne: vi.fn().mockResolvedValue(null),
   };
 
   // TriageProviderService — chỉ cần model và timeoutMs để GeminiTriageService khởi tạo
@@ -65,19 +64,20 @@ function setup() {
   const service = new SmartReplyService(
     ticketRepo as never,
     messageRepo as never,
+    provider as never,
     config as never,
   );
 
   return { service, ticket, ticketRepo, messageRepo };
 }
 
-// ─── Mock helper: spy callGeminiRaw mà không dùng mockResolvedValue ───────────
+// ─── Mock helper: spy callProvider mà không dùng mockResolvedValue ───────────
 // vi.spyOn(obj as never, method) trả về kiểu never → không có mockResolvedValue.
 // Dùng mockImplementation(() => Promise.resolve(...)) để bypass lỗi TypeScript.
 // Sửa lại — ép kiểu rõ ràng hơn
 function spyGemini(service: SmartReplyService, response: string) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  return vi.spyOn(service as any, 'callGeminiRaw').mockImplementation(
+  return vi.spyOn(service as any, 'callProvider').mockImplementation(
     () => Promise.resolve(response),
   );
 }
@@ -124,24 +124,25 @@ describe('SmartReplyService.generateDraft', () => {
 
     expect(result.draft).toBe(fakeDraft.trim());
     expect(result.model).toBe('gemini-1.5-flash');
-    // Không có ticket tương tự (query trả []) → based_on_similar = false → confidence = 0.7
     expect(result.based_on_similar).toBe(false);
     expect(result.confidence).toBe(0.7);
   });
 
-  it('tăng confidence lên 0.85 khi tìm được ticket tương tự', async () => {
-    // pg_trgm tìm thấy ticket đã giải quyết có subject tương tự
-    // → AI có thêm context mẫu → confidence cao hơn (0.85)
-    const { service, ticketRepo } = setup();
-    ticketRepo.query.mockResolvedValue([
-      { question: 'Lỗi thanh toán 500', answer: 'Vui lòng thử lại sau 5 phút' },
+  it('giữ yêu cầu mới nhất của khách khi lịch sử gần đây toàn tin nhắn Agent', async () => {
+    const { service, ticket, messageRepo } = setup();
+    messageRepo.find.mockResolvedValue([makeMessage('Đang kiểm tra', 'agent')]);
+    messageRepo.findOne.mockResolvedValue(makeMessage('Tôi bị trừ tiền hai lần'));
+    const callProvider = spyGemini(service, 'Chúng tôi đang kiểm tra giao dịch.');
+
+    await service.generateDraft(ticket.ticket_id);
+
+    expect(messageRepo.findOne).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { ticket_id: ticket.ticket_id, sender_type: 'customer' } }),
+    );
+    expect(JSON.parse(callProvider.mock.calls[0][0] as string).messages).toEqual([
+      { sender: 'customer', content: 'Tôi bị trừ tiền hai lần' },
+      { sender: 'agent', content: 'Đang kiểm tra' },
     ]);
-    spyGemini(service, 'Draft có context từ ticket tương tự');
-
-    const result = await service.generateDraft('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa');
-
-    expect(result.based_on_similar).toBe(true);
-    expect(result.confidence).toBe(0.85);
   });
 
 });

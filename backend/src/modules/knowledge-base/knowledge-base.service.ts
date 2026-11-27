@@ -20,48 +20,24 @@ export class KnowledgeBaseService {
 
   /**
    * Tra cứu bài viết phù hợp nhất dựa trên nội dung câu hỏi.
-   * Dùng PostgreSQL ILIKE để tìm kiếm theo từ khóa.
+   * Xếp hạng bài đang hoạt động theo số cụm từ khóa khớp.
    * Trả về tối đa 3 bài viết liên quan nhất.
    */
   async findRelevant(
     subject: string,
     content: string,
   ): Promise<KbSearchResult[]> {
-    // Tách từ khóa từ câu hỏi (lấy tối đa 5 từ dài nhất)
-    const words = `${subject} ${content}`
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((w) => w.length >= 3)
-      .slice(0, 10);
-
-    if (words.length === 0) return [];
-
-    // Tìm bài viết có từ khóa khớp
-    const articles = await this.kbRepo
-      .createQueryBuilder('kb')
-      .where('kb.is_active = true')
-      .andWhere(
-        words
-          .map((_, i) => `(
-            kb.title ILIKE :word${i} OR
-            kb.content ILIKE :word${i} OR
-            kb.keywords::text ILIKE :word${i}
-          )`)
-          .join(' OR '),
-        Object.fromEntries(
-          words.map((w, i) => [`word${i}`, `%${w}%`]),
-        ),
-      )
-      .orderBy('kb.created_at', 'ASC')
-      .take(3)
-      .getMany();
-
-    return articles.map((a) => ({
-      kb_id: a.kb_id,
-      title: a.title,
-      category: a.category,
-      content: a.content,
-      keywords: a.keywords,
-    }));
+    return this.kbRepo.query(`
+      SELECT kb.kb_id, kb.title, kb.category, kb.content, kb.keywords
+      FROM knowledge_base kb
+      CROSS JOIN LATERAL (
+        SELECT count(*) AS matches
+        FROM jsonb_array_elements_text(kb.keywords) AS k(term)
+        WHERE length(trim(term)) > 0 AND strpos(lower($1), lower(term)) > 0
+      ) hits
+      WHERE kb.is_active AND hits.matches > 0
+      ORDER BY hits.matches DESC, kb.title ASC
+      LIMIT 3
+    `, [`${subject} ${content}`]);
   }
 }

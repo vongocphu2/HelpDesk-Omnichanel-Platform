@@ -22,10 +22,12 @@
     "start:prod": "node dist/main",
     "lint": "oxlint --type-aware src/ test/",
     "test": "vitest run",
+    "test:sprint4:live": "node scripts/check-sprint4-integrated.mjs",
+    "demo:sprint6": "node --env-file=.env scripts/start-sprint6-demo.mjs",
+    "test:sprint6:live": "node --env-file=.env scripts/test-sprint6-live.mjs",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
     "test:debug": "vitest --inspect-brk --no-file-parallelism",
-    "pretest:e2e": "npm run build",
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts"
   },
   "dependencies": {

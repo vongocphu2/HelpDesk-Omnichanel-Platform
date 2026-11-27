@@ -1,9 +1,9 @@
 
-import { Injectable } from '@nestjs/common';
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
-import { Cron, CronExpression } from '@nestjs/schedule';
+import { Interval } from '@nestjs/schedule';
 import * as nodemailer from 'nodemailer';
 import { readFile, writeFile, rename, rm, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -12,13 +12,16 @@ import { TicketsService } from '../tickets/tickets.service.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { EmailProcessedMessage } from './email-processed.entity.js';
+import { extractTicketCode, stripQuotedReply } from './email-reply.util.js';
 interface EmailSyncState {
   uidValidity: string | null;
   lastProcessedUid: number | null;
   failedUids: number[];
 }
 @Injectable()
-export class EmailService {
+export class EmailService implements OnModuleDestroy {
+  private persistentImapClient: ImapFlow | null = null;
+
   constructor(
     private readonly configService: ConfigService,
     private readonly ticketsService: TicketsService,
@@ -26,6 +29,42 @@ export class EmailService {
     private readonly processedEmailRepo: Repository<EmailProcessedMessage>,
     private readonly dataSource: DataSource,
   ) {}
+
+  async onModuleDestroy(): Promise<void> {
+    if (this.persistentImapClient) {
+      const client = this.persistentImapClient;
+      this.persistentImapClient = null;
+      await this.closeImapClient(client).catch(() => undefined);
+    }
+  }
+
+  private async withPersistentImapClient<T>(
+    operation: (client: ImapFlow) => Promise<T>,
+  ): Promise<T> {
+    if (!this.persistentImapClient || !this.persistentImapClient.usable) {
+      if (this.persistentImapClient) {
+        await this.closeImapClient(this.persistentImapClient).catch(() => undefined);
+      }
+      const fresh = this.createImapClient();
+      fresh.on?.('error', () => {
+        if (this.persistentImapClient === fresh) {
+          this.persistentImapClient = null;
+        }
+      });
+      await fresh.connect();
+      this.persistentImapClient = fresh;
+    }
+    try {
+      return await operation(this.persistentImapClient);
+    } catch (err) {
+      const broken = this.persistentImapClient;
+      this.persistentImapClient = null;
+      if (broken) {
+        await this.closeImapClient(broken).catch(() => undefined);
+      }
+      throw err;
+    }
+  }
 
   // Hàm 1: Lấy cấu hình IMAP từ file .env
   getImapConfig() {
@@ -124,23 +163,15 @@ export class EmailService {
     }
   }
   
-  // Hàm 4: Đọc nội dung của một email theo UID
+  // Hàm 4: Đọc nội dung của một email theo UID (tái sử dụng kết nối IMAP bền bỉ)
   async readEmailContent(uid: number) {
     if (!Number.isSafeInteger(uid) || uid <= 0) {
       throw new Error('UID email không hợp lệ');
     }
 
-    const client = this.createImapClient();
-
-    try {
-      // Kết nối Gmail bằng IMAP
-      await client.connect();
-
-      // Mở hộp thư INBOX
+    return this.withPersistentImapClient(async (client) => {
       const lock = await client.getMailboxLock('INBOX');
-
       try {
-        // Tìm email theo UID và lấy dữ liệu gốc
         const message = await client.fetchOne(
           uid,
           { source: true },
@@ -151,10 +182,8 @@ export class EmailService {
           throw new Error('Không tìm thấy email trong INBOX');
         }
 
-        // Phân tích dữ liệu email bằng mailparser
         const parsed = await simpleParser(message.source);
 
-        // Trả về thông tin cần thiết
         return {
           uid: uid,
           messageId: parsed.messageId ?? null,
@@ -164,13 +193,9 @@ export class EmailService {
           date: parsed.date ?? null,
         };
       } finally {
-        // Giải phóng khóa hộp thư
         lock.release();
       }
-    } finally {
-      // Đóng kết nối Gmail
-      await this.closeImapClient(client);
-    }
+    });
   }
   
   // Chuẩn hóa email thành dữ liệu dùng cho Ticket Service
@@ -236,7 +261,7 @@ private async processEmailWithTransaction(
     .trim()
     .toLowerCase();
 
-  await this.dataSource.transaction(async (manager) => {
+  const created = await this.dataSource.transaction(async (manager) => {
     const processedRepo = manager.getRepository(EmailProcessedMessage);
 
     // Khóa duy nhất ngăn đăng ký trùng một email.
@@ -261,6 +286,29 @@ private async processEmailWithTransaction(
         imapUid: email.imapUid,
       });
       return;
+    }
+
+    // Email trả lời "Re: [TK-xxxx]" từ đúng khách hàng: nối vào ticket gốc.
+    const replyCode = extractTicketCode(email.subject);
+    if (replyCode) {
+      const reply = await this.ticketsService.appendCustomerEmailReply(
+        replyCode,
+        email.fromEmail,
+        stripQuotedReply(email.content) ||
+          'Khách hàng gửi email trả lời không có nội dung.',
+        manager,
+      );
+      if (reply) {
+        await processedRepo.update(
+          { id: inserted.identifiers[0].id as string },
+          { ticketId: reply.ticket.ticket_id, status: 'completed' },
+        );
+        console.log('[EMAIL REPLY THREADED]', {
+          imapUid: email.imapUid,
+          ticketCode: reply.ticket.ticket_code,
+        });
+        return { kind: 'reply' as const, ...reply };
+      }
     }
 
     // Tạo Ticket bằng cùng EntityManager.
@@ -298,13 +346,20 @@ private async processEmailWithTransaction(
       ticketId: ticket.ticket_id,
       ticketCode: ticket.ticket_code,
     });
+    return { kind: 'created' as const, ticket };
   });
+  // Chỉ phát realtime sau khi transaction đã commit.
+  if (created?.kind === 'reply') {
+    this.ticketsService.publishCustomerReply(created.ticket, created.message);
+  } else if (created?.kind === 'created') {
+    this.ticketsService.publishCreatedTicket(created.ticket);
+  }
 }
 
 
   
   
-  @Cron(CronExpression.EVERY_MINUTE)
+  @Interval(8000)
   async checkNewEmailsAutomatically(): Promise<void> {
     // Tránh chạy chồng hai lần kiểm tra
     if (this.isCheckingEmail) {
@@ -356,10 +411,19 @@ private async processEmailWithTransaction(
         throw new Error('Trạng thái UID chưa hợp lệ');
       }
 
+      // Nếu không có UID mới và không có UID lỗi tồn đọng thì kết thúc ngay lập tức (~100ms)
+      if (
+        state.lastProcessedUid >= inboxInfo.lastUid &&
+        state.failedUids.length === 0
+      ) {
+        return;
+      }
+
       // Tìm các email mới
-      const newUids = await this.getNewEmailUids(
-        state.lastProcessedUid,
-      );
+      const newUids =
+        state.lastProcessedUid < inboxInfo.lastUid
+          ? await this.getNewEmailUids(state.lastProcessedUid)
+          : [];
 
       // Retry failed messages even after the cursor has advanced or the app restarts.
       const pendingUids = new Set(state.failedUids);
@@ -421,19 +485,14 @@ private async processEmailWithTransaction(
     }
   }
 
-  // Lấy UID của các email có UID lớn hơn lastUid
+  // Lấy UID của các email có UID lớn hơn lastUid (tái sử dụng kết nối IMAP bền bỉ)
   async getNewEmailUids(lastUid: number): Promise<number[]> {
     if (!Number.isSafeInteger(lastUid) || lastUid < 0) {
       throw new Error('lastUid không hợp lệ');
     }
 
-    const client = this.createImapClient();
-
-    try {
-      await client.connect();
-
+    return this.withPersistentImapClient(async (client) => {
       const lock = await client.getMailboxLock('INBOX');
-
       try {
         const messages = client.fetch(
           `${lastUid + 1}:*`,
@@ -453,9 +512,7 @@ private async processEmailWithTransaction(
       } finally {
         lock.release();
       }
-    } finally {
-      await this.closeImapClient(client);
-    }
+    });
   }
   
   // Gửi email thông qua Gmail SMTP
@@ -640,18 +697,13 @@ private async processEmailWithTransaction(
     }
   }
   
-  // Lấy thông tin đồng bộ của hộp thư INBOX
+  // Lấy thông tin đồng bộ của hộp thư INBOX (tái sử dụng kết nối IMAP bền bỉ)
   async getInboxSyncInfo(): Promise<{
     uidValidity: string;
     lastUid: number;
   }> {
-    const client = this.createImapClient();
-
-    try {
-      await client.connect();
-
+    return this.withPersistentImapClient(async (client) => {
       const lock = await client.getMailboxLock('INBOX');
-
       try {
         const mailbox = client.mailbox;
 
@@ -659,10 +711,7 @@ private async processEmailWithTransaction(
           throw new Error('Không thể mở hộp thư INBOX');
         }
 
-        // UIDVALIDITY của hộp thư
         const uidValidity = String(mailbox.uidValidity);
-
-        // UID tiếp theo mà máy chủ dự kiến cấp
         const uidNext = mailbox.uidNext;
 
         if (
@@ -681,9 +730,7 @@ private async processEmailWithTransaction(
       } finally {
         lock.release();
       }
-    } finally {
-      await this.closeImapClient(client);
-    }
+    });
   }
 
   private getImapSecure(port: number): boolean {

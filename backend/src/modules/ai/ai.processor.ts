@@ -19,6 +19,7 @@ import { DecisionGateService } from './decision-gate.service.js';
 export interface AiTriageJobData {
   ticketId: string;
   ticketCode: string;
+  inputId?: string | null;
 }
 
 @Processor(AI_QUEUE_NAME)
@@ -46,7 +47,7 @@ export class AiProcessor extends WorkerHost {
 
         try {
           const ticket = await this.tickets.findOneBy({ ticket_id: ticketId });
-          if (!ticket || ticket.ai_status !== 'pending' || ticket.auto_pilot_action ||
+          if (!ticket || ticket.ai_input_message_id !== (job.data.inputId ?? null) || ticket.ai_status !== 'pending' || ticket.auto_pilot_action ||
               ['closed', 'resolved'].includes(ticket.status)) return;
           await this.decisionGateService.process(ticketId);
           this.logger.log(`[WORKER]  Hoàn tất AI Triage — Ticket: ${ticketCode}`);
@@ -56,7 +57,7 @@ export class AiProcessor extends WorkerHost {
           );
           // Ném lỗi để BullMQ kích hoạt cơ chế retry (backoff exponential)
           if (job.attemptsMade + 1 >= (job.opts.attempts ?? 1)) {
-            await this.tickets.update({ ticket_id: ticketId, ai_status: 'pending', auto_pilot_action: IsNull() }, {
+            await this.tickets.update({ ticket_id: ticketId, ai_status: 'pending', ai_input_message_id: job.data.inputId ?? IsNull(), auto_pilot_action: IsNull() }, {
               ai_status: 'failed', ai_error: 'AI_QUEUE_FAILED', ai_next_attempt_at: null,
             });
           }
