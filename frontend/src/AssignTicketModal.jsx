@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { X } from "lucide-react";
 import { ticketService } from "./services/ticket.service.js";
 
 export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
@@ -10,6 +11,13 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
   const [error, setError] = useState("");
   const dialogRef = useRef(null);
 
+  const currentAssigneeId = ticket?.assigneeId || "";
+  const currentAssigneeName =
+    ticket?.assignee && ticket.assignee !== "Chưa phân công"
+      ? ticket.assignee
+      : "";
+  const isAlreadyAssigned = Boolean(currentAssigneeId || currentAssigneeName);
+
   useEffect(() => {
     let active = true;
     const previousFocus = document.activeElement;
@@ -17,7 +25,19 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
     ticketService
       .getActiveAgents()
       .then((items) => {
-        if (active) setAgents(items);
+        if (!active) return;
+        const list = Array.isArray(items) ? items : [];
+        setAgents(list);
+        // Ưu tiên chọn sẵn Agent khác với người đang phụ trách để đổi nhanh 1-click
+        const anotherAgent = list.find(
+          (a) =>
+            a.user_id !== currentAssigneeId &&
+            a.full_name !== currentAssigneeName,
+        );
+        const fallbackAgent = anotherAgent || list[0];
+        if (fallbackAgent?.user_id) {
+          setAgentId(fallbackAgent.user_id);
+        }
       })
       .catch(() => {
         if (active)
@@ -32,7 +52,7 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
       active = false;
       previousFocus?.focus();
     };
-  }, []);
+  }, [currentAssigneeId, currentAssigneeName]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -42,7 +62,9 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
     try {
       const updated =
         mode === "auto"
-          ? await ticketService.assignTicketAuto(ticket.id)
+          ? await ticketService.assignTicketAuto(ticket.id, {
+              force: isAlreadyAssigned,
+            })
           : await ticketService.assignTicket(ticket.id, agentId);
       onAssigned(updated);
       onClose();
@@ -80,7 +102,14 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
   };
 
   return (
-    <div className="ticket-dialog-backdrop">
+    <div
+      className="ticket-dialog-backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !saving) {
+          onClose();
+        }
+      }}
+    >
       <section
         className="ticket-dialog"
         role="dialog"
@@ -91,10 +120,26 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
         onKeyDown={onKeyDown}
       >
         <header className="ticket-dialog-header">
-          <h2 id="assign-ticket-title">Phân công {ticket.id}</h2>
+          <div>
+            <span className="ticket-dialog-eyebrow">ĐIỀU PHỐI YÊU CẦU HỖ TRỢ</span>
+            <h2 id="assign-ticket-title">Phân công {ticket.id}</h2>
+          </div>
+          <button
+            type="button"
+            className="ticket-dialog-close"
+            aria-label="Đóng cửa sổ phân công"
+            disabled={saving}
+            onClick={onClose}
+          >
+            <X size={18} />
+          </button>
         </header>
         <form className="ticket-dialog-form" onSubmit={submit}>
-        <fieldset className="assignment-modes" disabled={loading || saving}>
+          <div className="assign-current-status">
+            <span>Đang phụ trách hiện tại:</span>
+            <strong>{currentAssigneeName || "Chưa phân công"}</strong>
+          </div>
+          <fieldset className="assignment-modes" disabled={loading || saving}>
             <legend>Chế độ phân công</legend>
             <label>
               <input
@@ -121,33 +166,48 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
             <label>
               Agent phụ trách
               <select
+                aria-label="Chọn Agent phụ trách"
                 value={agentId}
                 onChange={(event) => setAgentId(event.target.value)}
                 disabled={loading || saving}
               >
                 <option value="">-- Chọn Agent --</option>
-                {agents.map((agent) => (
-                  <option key={agent.user_id} value={agent.user_id}>
-                    {agent.full_name}
-                  </option>
-                ))}
+                {agents.map((agent) => {
+                  const isCurrent =
+                    agent.user_id === currentAssigneeId ||
+                    (currentAssigneeName &&
+                      agent.full_name === currentAssigneeName);
+                  return (
+                    <option key={agent.user_id} value={agent.user_id}>
+                      {agent.full_name}
+                      {agent.email ? ` (${agent.email})` : ""}
+                      {isCurrent ? " — Đang phụ trách" : ""}
+                    </option>
+                  );
+                })}
               </select>
             </label>
           )}
-          {loading && <p role="status">Đang tải Agent…</p>}
+          {loading && <p role="status">Đang tải danh sách Agent…</p>}
           {!loading && agents.length === 0 && !error && (
-            <p>Không có Agent đang hoạt động.</p>
+            <p className="assign-hint-box">Không có Agent đang hoạt động.</p>
           )}
           {mode === "auto" && (
-            <p>
-              Round-robin chọn Agent tiếp theo cho ticket chưa được phân công.
+            <p className="assign-hint-box">
+              {isAlreadyAssigned
+                ? "🔄 Hệ thống sẽ tự động luân chuyển sang Agent tiếp theo theo vòng tròn Round-robin."
+                : "🔄 Hệ thống sẽ tự động chọn Agent tiếp theo cho ticket chưa phân công."}
             </p>
           )}
-          {error && <p role="alert">{error}</p>}
-          <footer className="ticket-dialog-footer">
+          {error && (
+            <p className="assign-error-box" role="alert">
+              {error}
+            </p>
+          )}
+          <footer className="ticket-dialog-footer ticket-dialog-actions">
             <button
               type="button"
-              className="secondary-button"
+              className="secondary-button ticket-secondary-button"
               disabled={saving}
               onClick={onClose}
             >

@@ -6,6 +6,7 @@ import { DataSource, Repository } from 'typeorm';
 import { Ticket, TicketMessage } from '../../database/entities/index.js';
 import { TriageProviderService } from './triage-provider.service.js';
 import { shouldBumpPriority, TriageError } from './triage-result.js';
+import { TicketsGateway } from '../tickets/tickets.gateway.js';
 
 interface ClaimedTicket {
   ticket_id: string;
@@ -27,6 +28,7 @@ export class TicketTriageService implements OnModuleInit {
     private readonly messages: Repository<TicketMessage>,
     private readonly provider: TriageProviderService,
     private readonly config: ConfigService,
+    private readonly gateway: TicketsGateway,
   ) {}
 
   onModuleInit(): void {
@@ -66,7 +68,9 @@ export class TicketTriageService implements OnModuleInit {
             AND t.status NOT IN ('resolved', 'closed')
             AND EXISTS (SELECT 1 FROM ticket_messages m
                         WHERE m.ticket_id = t.ticket_id AND m.sender_type = 'customer')
-          ORDER BY t.created_at ASC, t.ticket_id ASC
+          -- Ưu tiên vé mới nhất để yêu cầu gấp vừa đến được gắn nhãn ngay,
+          -- không phải chờ hết các vé tồn cũ.
+          ORDER BY t.created_at DESC, t.ticket_id ASC
           FOR UPDATE OF t SKIP LOCKED LIMIT 1
         ), claimed AS (
           UPDATE tickets t SET ai_status = 'processing', ai_attempts = t.ai_attempts + 1,
@@ -93,7 +97,7 @@ export class TicketTriageService implements OnModuleInit {
     try {
       const message = await this.messages.findOne({
         where: { ticket_id: ticket.ticket_id, sender_type: 'customer' },
-        order: { created_at: 'ASC', message_id: 'ASC' },
+        order: { created_at: 'DESC', message_id: 'DESC' },
       });
       if (!message) throw new TriageError('AI_MISSING_MESSAGE', false);
       // Conservative pacing for local testing, including retries and other tickets.
@@ -137,11 +141,27 @@ export class TicketTriageService implements OnModuleInit {
           },
         )
         .setParameter('bump', bump)
+        .returning(['ticket_id', 'ticket_code', 'sentiment_label', 'urgency_score', 'is_urgent_bumped', 'priority'])
         .execute();
-      if (saved.affected)
+      if (saved.affected) {
+        const persisted = saved.raw[0];
+        this.gateway.emitTriageCompleted({
+          ticket_id: persisted.ticket_id,
+          ticket_code: persisted.ticket_code,
+          sentiment_label: persisted.sentiment_label,
+          urgency_score: persisted.urgency_score == null ? null : Number(persisted.urgency_score),
+          is_urgent_bumped: persisted.is_urgent_bumped,
+        });
+        this.gateway.emitTicketUpdated({
+          ticket_id: persisted.ticket_id,
+          ticket_code: persisted.ticket_code,
+          priority: persisted.priority,
+          is_urgent_bumped: persisted.is_urgent_bumped,
+        });
         this.logger.log(
           `[AI TRIAGE COMPLETED] ticket=${ticket.ticket_code}; sentiment=${result.sentiment}; urgent=${bump}`,
         );
+      }
     } catch (error) {
       const failure =
         error instanceof TriageError

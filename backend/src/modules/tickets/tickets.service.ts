@@ -17,6 +17,7 @@ import { QueryTicketDto } from './dto/query-ticket.dto.js';
 
 import { UpdateTicketDto } from './dto/update-ticket.dto.js';
 import { RoundRobinAssignmentService } from './round-robin-assignment.service.js';
+import { TicketsGateway } from './tickets.gateway.js';
 
 @Injectable()
 export class TicketsService {
@@ -41,6 +42,7 @@ export class TicketsService {
     @InjectRepository(TicketStatusHistory)
     private readonly statusHistoryRepo: Repository<TicketStatusHistory>,
     private readonly roundRobinService: RoundRobinAssignmentService,
+    private readonly gateway: TicketsGateway,
   ) { }
 
   /**
@@ -302,7 +304,191 @@ export class TicketsService {
     );
 
     // 7. Đọc lại Ticket bằng Repository cùng transaction
-    return this.findById(savedTicket.ticket_id, manager);
+    const created = await this.findById(savedTicket.ticket_id, manager);
+    // Channel adapters publish after their enclosing transaction commits.
+    if (!manager) this.publishCreatedTicket(created);
+    return created;
+  }
+
+  publishCreatedTicket(ticket: Ticket): void {
+    this.publishTicketUpdated(ticket);
+    for (const message of ticket.messages ?? []) {
+      this.gateway.emitNewMessage({
+        message_id: message.message_id,
+        ticket_id: ticket.ticket_id,
+        ticket_code: ticket.ticket_code,
+        sender_type: message.sender_type,
+        content: message.content,
+        created_at: message.created_at,
+        is_ai_draft: message.is_ai_draft,
+      });
+    }
+  }
+
+  /**
+   * Nâng cấp Task 2.4 — Nối email trả lời "Re: [TK-xxxx]" của khách vào ticket gốc.
+   * Chỉ nối khi người gửi đúng là khách hàng của ticket; ngược lại trả về null
+   * để luồng email tạo ticket mới như bình thường.
+   */
+  async appendCustomerEmailReply(
+    ticketCode: string,
+    fromEmail: string,
+    content: string,
+    manager: EntityManager,
+  ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
+    const ticketRepo = manager.getRepository(Ticket);
+    const ticket = await ticketRepo.findOne({
+      where: { ticket_code: ticketCode },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!ticket?.customer_id) return null;
+
+    const customer = await manager
+      .getRepository(User)
+      .findOne({ where: { user_id: ticket.customer_id } });
+    const sender = fromEmail.trim().toLowerCase();
+    if (!customer?.email || customer.email.trim().toLowerCase() !== sender) {
+      this.logger.warn(
+        `Email trả lời [${ticketCode}] không đến từ khách hàng của ticket — tạo ticket mới`,
+      );
+      return null;
+    }
+
+    const messageRepo = manager.getRepository(TicketMessage);
+    const message = await messageRepo.save(
+      messageRepo.create({
+        ticket_id: ticket.ticket_id,
+        sender_id: customer.user_id,
+        sender_type: 'customer',
+        content,
+        attachments: null,
+        is_ai_draft: false,
+      }),
+    );
+
+    // Khách phản hồi lại thì mở lại ticket đang chờ/đã giải quyết/đã đóng
+    // và đặt lại hàng đợi AI Triage nếu vé chưa từng được nâng khẩn cấp.
+    const shouldReopen = ['pending', 'resolved', 'closed'].includes(ticket.status);
+    const oldStatus = ticket.status;
+    if (shouldReopen) {
+      ticket.status = 'open';
+      ticket.closed_at = null;
+    }
+    if (!ticket.is_urgent_bumped) {
+      ticket.ai_status = 'pending';
+      ticket.ai_attempts = 0;
+      ticket.ai_next_attempt_at = null;
+    }
+    if (shouldReopen || !ticket.is_urgent_bumped) {
+      await ticketRepo.save(ticket);
+    }
+    if (shouldReopen) {
+      await manager.getRepository(TicketStatusHistory).save(
+        manager.getRepository(TicketStatusHistory).create({
+          ticket_id: ticket.ticket_id,
+          old_status: oldStatus,
+          new_status: 'open',
+          changed_by: customer.user_id,
+        }),
+      );
+    }
+
+    this.logger.log(`Đã nối email trả lời của khách vào Ticket ${ticketCode}`);
+    return { ticket: await this.findById(ticket.ticket_id, manager), message };
+  }
+
+  /**
+   * Nối tin nhắn tiếp theo của khách hàng trên Telegram vào ticket Telegram đang mở gần nhất.
+   * Trả về null nếu khách chưa có ticket Telegram đang mở để luồng tạo ticket mới hoạt động.
+   */
+  async appendCustomerTelegramReply(
+    customerId: string,
+    content: string,
+    manager: EntityManager,
+  ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
+    const ticketRepo = manager.getRepository(Ticket);
+    const activeTicket = await ticketRepo
+      .createQueryBuilder('ticket')
+      .innerJoin('ticket.channel', 'channel')
+      .setLock('pessimistic_write')
+      .where('ticket.customer_id = :customerId', { customerId })
+      .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
+      .andWhere('ticket.status NOT IN (:...closedStatuses)', {
+        closedStatuses: ['resolved', 'closed'],
+      })
+      .orderBy('ticket.created_at', 'DESC')
+      .getOne();
+
+    if (!activeTicket) return null;
+
+    const messageRepo = manager.getRepository(TicketMessage);
+    const message = await messageRepo.save(
+      messageRepo.create({
+        ticket_id: activeTicket.ticket_id,
+        sender_id: customerId,
+        sender_type: 'customer',
+        content,
+        attachments: null,
+        is_ai_draft: false,
+      }),
+    );
+
+    const oldStatus = activeTicket.status;
+    const shouldReopen = activeTicket.status === 'pending';
+    if (shouldReopen) {
+      activeTicket.status = 'open';
+    }
+    if (!activeTicket.is_urgent_bumped) {
+      activeTicket.ai_status = 'pending';
+      activeTicket.ai_attempts = 0;
+      activeTicket.ai_next_attempt_at = null;
+    }
+    if (shouldReopen || !activeTicket.is_urgent_bumped) {
+      await ticketRepo.save(activeTicket);
+    }
+    if (shouldReopen) {
+      await manager.getRepository(TicketStatusHistory).save(
+        manager.getRepository(TicketStatusHistory).create({
+          ticket_id: activeTicket.ticket_id,
+          old_status: oldStatus,
+          new_status: 'open',
+          changed_by: customerId,
+        }),
+      );
+    }
+
+    this.logger.log(
+      `Đã nối tin nhắn Telegram mới của khách vào Ticket ${activeTicket.ticket_code}`,
+    );
+    return {
+      ticket: await this.findById(activeTicket.ticket_id, manager),
+      message,
+    };
+  }
+
+  /** Phát realtime sau khi transaction nối email trả lời đã commit. */
+  publishCustomerReply(ticket: Ticket, message: TicketMessage): void {
+    this.publishTicketUpdated(ticket);
+    this.gateway.emitNewMessage({
+      message_id: message.message_id,
+      ticket_id: ticket.ticket_id,
+      ticket_code: ticket.ticket_code,
+      sender_type: message.sender_type,
+      content: message.content,
+      created_at: message.created_at,
+      is_ai_draft: message.is_ai_draft,
+    });
+  }
+
+  private publishTicketUpdated(ticket: Ticket): void {
+    this.gateway.emitTicketUpdated({
+      ticket_id: ticket.ticket_id,
+      ticket_code: ticket.ticket_code,
+      status: ticket.status,
+      priority: ticket.priority,
+      is_urgent_bumped: ticket.is_urgent_bumped,
+      assigned_agent_id: ticket.assigned_agent_id,
+    });
   }
 
   /**
@@ -427,7 +613,7 @@ export class TicketsService {
       );
     }
 
-    return this.ticketRepo.manager.transaction(async (manager) => {
+    const updated = await this.ticketRepo.manager.transaction(async (manager) => {
       const ticketRepo = manager.getRepository(Ticket);
       const historyRepo = manager.getRepository(TicketStatusHistory);
 
@@ -487,6 +673,8 @@ export class TicketsService {
 
       return this.findById(ticket.ticket_id, manager);
     });
+    this.publishTicketUpdated(updated);
+    return updated;
   }
 
   /**
@@ -562,13 +750,20 @@ export class TicketsService {
     }));
   }
 
-  async assignTicketRoundRobin(ticketId: string): Promise<Ticket> {
-    const ticket = await this.roundRobinService.assignNextAgent(ticketId);
-    return this.findById(ticket.ticket_id);
+  async assignTicketRoundRobin(
+    ticketId: string,
+    allowReassign = false,
+  ): Promise<Ticket> {
+    const assignedTicket = allowReassign
+      ? await this.roundRobinService.assignNextAgent(ticketId, undefined, true)
+      : await this.roundRobinService.assignNextAgent(ticketId);
+    const ticket = await this.findById(assignedTicket.ticket_id);
+    this.publishTicketUpdated(ticket);
+    return ticket;
   }
 
   async assignTicket(ticketId: string, agentId: string): Promise<Ticket> {
-    return this.ticketRepo.manager.transaction(async (manager) => {
+    const updated = await this.ticketRepo.manager.transaction(async (manager) => {
       const ticketRepo = manager.getRepository(Ticket);
       const userRepo = manager.getRepository(User);
 
@@ -615,5 +810,55 @@ export class TicketsService {
 
       return this.findById(ticket.ticket_id, manager);
     });
+    this.publishTicketUpdated(updated);
+    return updated;
+  }
+
+  /**
+   * Task 5.1 — Lịch sử hội thoại gộp kênh có phân trang
+   */
+  async getConversation(
+    identifier: string,
+    page = 1,
+    limit = 20,
+  ) {
+    const ticket = await this.findById(identifier);
+
+    const allMessages = [...(ticket.messages ?? [])].sort(
+      (a, b) =>
+        new Date(a.created_at).getTime() -
+        new Date(b.created_at).getTime(),
+    );
+
+    const total = allMessages.length;
+    const totalPages = Math.ceil(total / limit) || 1;
+    const safePage = Math.min(Math.max(page, 1), totalPages);
+    const start = (safePage - 1) * limit;
+
+    const messages = allMessages.slice(start, start + limit).map((message) => ({
+      message_id: message.message_id,
+      sender_type: message.sender_type,
+      sender_name: message.sender?.full_name ?? null,
+      content: message.content,
+      attachments: message.attachments ?? null,
+      created_at: message.created_at,
+      is_ai_draft: message.is_ai_draft,
+    }));
+
+    return {
+      ticket_id: ticket.ticket_id,
+      ticket_code: ticket.ticket_code,
+      subject: ticket.subject,
+      channel: ticket.channel?.channel_type ?? null,
+      status: ticket.status,
+      priority: ticket.priority,
+      sentiment_label: ticket.sentiment_label,
+      is_urgent_bumped: ticket.is_urgent_bumped,
+      messages,
+      page: safePage,
+      limit,
+      total,
+      totalPages,
+    };
   }
 }

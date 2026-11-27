@@ -28,6 +28,7 @@ export class RoundRobinAssignmentService {
   async assignNextAgent(
     ticketId: string,
     existingManager?: EntityManager,
+    allowReassign = false,
   ): Promise<Ticket> {
     const execute = async (
       manager: EntityManager,
@@ -49,7 +50,7 @@ export class RoundRobinAssignmentService {
         throw new NotFoundException('Không tìm thấy Ticket');
       }
 
-      if (initialTicket.assigned_agent_id) {
+      if (initialTicket.assigned_agent_id && !allowReassign) {
         throw new ConflictException('Ticket đã được phân công');
       }
 
@@ -102,7 +103,7 @@ export class RoundRobinAssignmentService {
         throw new NotFoundException('Không tìm thấy Ticket');
       }
 
-      if (ticket.assigned_agent_id) {
+      if (ticket.assigned_agent_id && !allowReassign) {
         throw new ConflictException('Ticket đã được phân công');
       }
 
@@ -142,13 +143,27 @@ export class RoundRobinAssignmentService {
       }
 
       // 6. Chọn Agent tiếp theo sau lượt gần nhất.
-      // Nếu đã đến Agent cuối, quay lại Agent đầu.
+      // Nếu luân chuyển lại vé đã có người phụ trách và có >= 2 Agent, ưu tiên đổi sang Agent khác.
       const lastAgentId = states[0].last_agent_id;
+      const pivotId =
+        allowReassign && ticket.assigned_agent_id && agents.length > 1
+          ? ticket.assigned_agent_id > (lastAgentId ?? '')
+            ? ticket.assigned_agent_id
+            : (lastAgentId ?? '')
+          : (lastAgentId ?? '');
 
-      const nextAgent =
-        agents.find(
-          (agent) => agent.user_id > (lastAgentId ?? ''),
-        ) ?? agents[0];
+      let nextAgent =
+        agents.find((agent) => agent.user_id > pivotId) ?? agents[0];
+      if (
+        allowReassign &&
+        agents.length > 1 &&
+        nextAgent.user_id === ticket.assigned_agent_id
+      ) {
+        const currentIdx = agents.findIndex(
+          (a) => a.user_id === ticket.assigned_agent_id,
+        );
+        nextAgent = agents[(currentIdx + 1) % agents.length];
+      }
 
       // 7. Lưu Ticket và cập nhật lượt trong cùng transaction.
       ticket.assigned_agent_id = nextAgent.user_id;

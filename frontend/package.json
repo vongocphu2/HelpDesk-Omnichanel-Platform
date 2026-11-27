@@ -6,6 +6,7 @@
   "scripts": {
     "test:auth": "node scripts/test-auth-session.mjs",
     "test:sprint4": "node scripts/test-sprint4.mjs",
+    "test:sprint5": "node scripts/test-sprint5-live.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"

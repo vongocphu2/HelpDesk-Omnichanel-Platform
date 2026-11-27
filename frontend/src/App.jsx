@@ -6,6 +6,7 @@ import {
   normalizeTicketPriority,
 } from "./services/ticket-triage.js";
 import { ticketService, watchTickets } from "./services/ticket.service.js";
+import { connectInboxSocket } from "./services/socket.js";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import SettingsPage from "./SettingsPage.jsx";
@@ -312,6 +313,29 @@ function TriageDetails({ ticket }) {
   </section>;
 }
 
+function mergeConversationMessages(existing = [], incoming = []) {
+  const byId = new Map();
+  for (const item of [...existing, ...incoming]) {
+    if (!item || typeof item !== "object") continue;
+    const key =
+      item.message_id ||
+      `${item.sender_type || "msg"}-${item.created_at || ""}-${item.content || ""}`;
+    const prev = byId.get(key);
+    byId.set(key, {
+      ...prev,
+      ...item,
+      sender_name: item.sender_name || prev?.sender_name || null,
+      attachments: item.attachments ?? prev?.attachments ?? null,
+      deliveryWarning: item.deliveryWarning ?? prev?.deliveryWarning ?? null,
+    });
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const tA = parseDate(a.created_at)?.getTime() || 0;
+    const tB = parseDate(b.created_at)?.getTime() || 0;
+    return tA - tB;
+  });
+}
+
 function InboxScreen({ initialQuery = "", currentUser }) {
   const userDisplay = getUserDisplay(currentUser);
   const currentAgent = userDisplay.name;
@@ -332,18 +356,27 @@ function InboxScreen({ initialQuery = "", currentUser }) {
   const [assignmentTicket, setAssignmentTicket] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
   const [actionFeedback, setActionFeedback] = useState(null);
-  const [repliesByTicket, setRepliesByTicket] = useState({});
+  const [conversationMessages, setConversationMessages] = useState([]);
+  const [conversationLoading, setConversationLoading] = useState(false);
+  const [conversationError, setConversationError] = useState(null);
+  const [sendingReply, setSendingReply] = useState(false);
   const [draft, setDraft] = useState("");
-  const [aiDraftOpen, setAiDraftOpen] = useState(true);
-  const [attachmentName, setAttachmentName] = useState("");
-  const attachmentRef = useRef(null);
+  const [draftFromAi, setDraftFromAi] = useState(false);
+  const [aiDraftOpen, setAiDraftOpen] = useState(false);
+  const [aiDraftByTicket, setAiDraftByTicket] = useState({});
+  const [aiDraftLoading, setAiDraftLoading] = useState(false);
+  const [aiDraftError, setAiDraftError] = useState(null);
+  const [wsConnected, setWsConnected] = useState(false);
+  const socketClientRef = useRef(null);
+  const selectedTicketRef = useRef(null);
+  const composerTextareaRef = useRef(null);
   const timelineEndRef = useRef(null);
 
   useEffect(() => {
     if (selectedTicketId) {
       timelineEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [selectedTicketId, repliesByTicket]);
+  }, [selectedTicketId, conversationMessages.length]);
 
   useEffect(() => {
     setQuery(initialQuery);
@@ -400,14 +433,23 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                   .join("")
                   .toUpperCase()
               : "KH";
+            const sortedMsgs = Array.isArray(rt.messages)
+              ? [...rt.messages].sort(
+                  (a, b) =>
+                    (parseDate(a.created_at)?.getTime() || 0) -
+                    (parseDate(b.created_at)?.getTime() || 0),
+                )
+              : [];
             const firstMsg =
               rt.description ||
-              rt.messages?.[0]?.content ||
-              rt.messages?.[rt.messages.length - 1]?.content ||
+              sortedMsgs[0]?.content ||
               "";
+            const latestMsg =
+              sortedMsgs[sortedMsgs.length - 1]?.content ||
+              firstMsg;
             const attachment =
-              rt.messages?.[0]?.attachments ||
-              rt.messages?.find((m) => m.attachments)?.attachments ||
+              sortedMsgs[0]?.attachments ||
+              sortedMsgs.find((m) => m.attachments)?.attachments ||
               rt.attachment_url ||
               null;
             const apiStatus = normalizeTicketStatus(rt.status);
@@ -473,17 +515,15 @@ function InboxScreen({ initialQuery = "", currentUser }) {
               time: formatRelativeTime(rt.created_at),
               sla: calculateSla(rt.created_at, isUrgent).sla,
               slaPercent: calculateSla(rt.created_at, isUrgent).slaPercent,
-              preview: firstMsg
-                ? firstMsg.slice(0, 75) + "..."
+              preview: latestMsg
+                ? latestMsg.slice(0, 75) + (latestMsg.length > 75 ? "..." : "")
                 : rt.subject || "Yêu cầu hỗ trợ",
               message:
                 firstMsg ||
                 rt.subject ||
                 "Khách hàng không để lại nội dung chi tiết.",
               attachment,
-              draftReply:
-                rt.ai_draft_reply ||
-                "Chào bạn, cảm ơn bạn đã gửi yêu cầu. Chúng tôi đang xử lý và sẽ phản hồi sớm nhất có thể.",
+              draftReply: rt.ai_draft_reply ? String(rt.ai_draft_reply).trim() : "",
             };
           });
           setTicketList(mapped.sort(sortTicketsUrgentFirst));
@@ -507,7 +547,270 @@ function InboxScreen({ initialQuery = "", currentUser }) {
   );
 
   const selectedTicket = ticketList.find((t) => t.id === selectedTicketId);
+  selectedTicketRef.current = selectedTicket || null;
   const selectedStatus = selectedTicket ? selectedTicket.status : "open";
+  const selectedTicketUuid = selectedTicket?.ticketUuid || "";
+
+  // Task 5.5 — Nạp lịch sử hội thoại gộp kênh từ API GET /tickets/:id/conversation
+  useEffect(() => {
+    if (!selectedTicketId) {
+      setConversationMessages([]);
+      setConversationError(null);
+      setConversationLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const controller = new AbortController();
+    setConversationLoading(true);
+    setConversationError(null);
+
+    const loadConversation = async () => {
+      try {
+        const firstPage = await ticketService.getConversation(
+          selectedTicketId,
+          { page: 1, limit: 100 },
+          { signal: controller.signal },
+        );
+        let allMsgs = Array.isArray(firstPage?.messages)
+          ? firstPage.messages
+          : [];
+        const totalPages = Number(firstPage?.totalPages || 1);
+        for (let p = 2; p <= Math.min(totalPages, 10); p += 1) {
+          if (cancelled) return;
+          const nextPage = await ticketService.getConversation(
+            selectedTicketId,
+            { page: p, limit: 100 },
+            { signal: controller.signal },
+          );
+          if (Array.isArray(nextPage?.messages)) {
+            allMsgs = [...allMsgs, ...nextPage.messages];
+          }
+        }
+        if (!cancelled) {
+          setConversationMessages((prev) =>
+            mergeConversationMessages(
+              prev.filter(
+                (item) =>
+                  item.deliveryWarning ||
+                  allMsgs.some((m) => m.message_id === item.message_id),
+              ),
+              allMsgs,
+            ),
+          );
+          setConversationLoading(false);
+        }
+      } catch (err) {
+        if (cancelled || err?.name === "CanceledError" || err?.code === "ERR_CANCELED") {
+          return;
+        }
+        setConversationError(
+          err?.response?.data?.message ||
+            "Không tải được đầy đủ lịch sử hội thoại. Đang hiển thị nội dung tóm tắt.",
+        );
+        setConversationLoading(false);
+      }
+    };
+
+    void loadConversation();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [selectedTicketId]);
+
+  // Task 5.6 — Kết nối Socket.IO realtime tới namespace /ws
+  useEffect(() => {
+    const token =
+      typeof localStorage !== "undefined" ? localStorage.getItem("token") : null;
+    if (!token) return undefined;
+
+    const client = connectInboxSocket({
+      token,
+      onConnect: (isReconnect) => {
+        setWsConnected(true);
+        if (isReconnect) {
+          setRefreshKey((k) => k + 1);
+          const active = selectedTicketRef.current;
+          if (active?.id) {
+            ticketService
+              .getConversation(active.id, { page: 1, limit: 100 })
+              .then((res) => {
+                if (Array.isArray(res?.messages)) {
+                  setConversationMessages((prev) =>
+                    mergeConversationMessages(prev, res.messages),
+                  );
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      },
+      onDisconnect: () => {
+        setWsConnected(false);
+      },
+      onNewMessage: (payload) => {
+        const previewText = payload.content
+          ? payload.content.slice(0, 75) +
+            (payload.content.length > 75 ? "..." : "")
+          : "";
+        let matchedInList = false;
+        setTicketList((current) => {
+          const updated = current.map((item) => {
+            if (
+              (payload.ticket_id && item.ticketUuid === payload.ticket_id) ||
+              (payload.ticket_code && item.id === payload.ticket_code)
+            ) {
+              matchedInList = true;
+              return {
+                ...item,
+                preview: previewText || item.preview,
+              };
+            }
+            return item;
+          });
+          return updated.sort(sortTicketsUrgentFirst);
+        });
+        if (!matchedInList) {
+          setRefreshKey((k) => k + 1);
+        }
+
+        const active = selectedTicketRef.current;
+        if (
+          active &&
+          ((payload.ticket_id && active.ticketUuid === payload.ticket_id) ||
+            (payload.ticket_code && active.id === payload.ticket_code))
+        ) {
+          setConversationMessages((prev) =>
+            mergeConversationMessages(prev, [
+              {
+                message_id: payload.message_id,
+                sender_type: payload.sender_type || "customer",
+                sender_name:
+                  payload.sender_type === "customer" ? active.customer : null,
+                content: payload.content || "",
+                created_at: payload.created_at || new Date().toISOString(),
+                is_ai_draft: Boolean(payload.is_ai_draft),
+              },
+            ]),
+          );
+        }
+      },
+      onTicketUpdated: (payload) => {
+        let matched = false;
+        let assigneeChanged = false;
+        setTicketList((current) => {
+          const next = current.map((item) => {
+            if (
+              (payload.ticket_id && item.ticketUuid === payload.ticket_id) ||
+              (payload.ticket_code && item.id === payload.ticket_code)
+            ) {
+              matched = true;
+              const nextStatus = payload.status
+                ? normalizeTicketStatus(payload.status)
+                : item.status;
+              const nextPriority = payload.priority
+                ? normalizeTicketPriority(payload.priority)
+                : item.priority;
+              const nextBumped =
+                payload.is_urgent_bumped !== undefined
+                  ? Boolean(payload.is_urgent_bumped)
+                  : Boolean(item.isAiBumped);
+              const isUrgent = nextBumped || nextPriority === "urgent";
+              if (
+                payload.assigned_agent_id !== undefined &&
+                payload.assigned_agent_id !== item.assigneeId
+              ) {
+                assigneeChanged = true;
+              }
+              return {
+                ...item,
+                status: nextStatus,
+                priority: nextPriority,
+                isAiBumped: nextBumped,
+                priorityLabel: getTicketPriorityLabel(nextPriority, nextBumped),
+                priorityTone: isUrgent
+                  ? "urgent"
+                  : nextPriority === "high"
+                    ? "high"
+                    : "normal",
+                assigneeId:
+                  payload.assigned_agent_id !== undefined
+                    ? payload.assigned_agent_id || ""
+                    : item.assigneeId,
+                assignee:
+                  payload.assigned_agent_id === null ? "" : item.assignee,
+              };
+            }
+            return item;
+          });
+          return next.sort(sortTicketsUrgentFirst);
+        });
+        if (!matched || assigneeChanged) {
+          setRefreshKey((k) => k + 1);
+        }
+      },
+      onTriageCompleted: (payload) => {
+        setTicketList((current) => {
+          const next = current.map((item) => {
+            if (
+              (payload.ticket_id && item.ticketUuid === payload.ticket_id) ||
+              (payload.ticket_code && item.id === payload.ticket_code)
+            ) {
+              const triage = getTicketTriage({
+                sentiment_label: payload.sentiment_label,
+                urgency_score: payload.urgency_score,
+                is_urgent_bumped: payload.is_urgent_bumped,
+                ai_triage_status: "completed",
+              });
+              const nextPriority = payload.is_urgent_bumped
+                ? "urgent"
+                : item.priority;
+              const isUrgent =
+                Boolean(payload.is_urgent_bumped) || nextPriority === "urgent";
+              return {
+                ...item,
+                ...triage,
+                priority: nextPriority,
+                priorityLabel: getTicketPriorityLabel(
+                  nextPriority,
+                  Boolean(payload.is_urgent_bumped),
+                ),
+                priorityTone: isUrgent
+                  ? "urgent"
+                  : nextPriority === "high"
+                    ? "high"
+                    : "normal",
+              };
+            }
+            return item;
+          });
+          return next.sort(sortTicketsUrgentFirst);
+        });
+        setRefreshKey((k) => k + 1);
+      },
+    });
+
+    socketClientRef.current = client;
+    if (selectedTicketRef.current?.ticketUuid) {
+      client.joinTicket(selectedTicketRef.current.ticketUuid);
+    }
+
+    return () => {
+      socketClientRef.current = null;
+      setWsConnected(false);
+      client.disconnect();
+    };
+  }, [currentUser?.user_id]);
+
+  // Tham gia / rời phòng ticket:<UUID> khi mở hoặc đổi ticket
+  useEffect(() => {
+    const client = socketClientRef.current;
+    if (!client || !selectedTicketUuid) return undefined;
+    client.joinTicket(selectedTicketUuid);
+    return () => {
+      client.leaveTicket(selectedTicketUuid);
+    };
+  }, [selectedTicketUuid]);
 
   const visibleTickets = ticketList
     .filter((ticket) => {
@@ -537,15 +840,129 @@ function InboxScreen({ initialQuery = "", currentUser }) {
     })
     .sort(sortTicketsUrgentFirst);
 
-  const sendReply = (event) => {
+  // Task 5.7 — Gọi API GET /tickets/:id/smart-reply lấy bản nháp AI thật
+  const handleGenerateAiDraft = async (forceRefresh = false) => {
+    if (!selectedTicket || aiDraftLoading) return;
+    const cached =
+      aiDraftByTicket[selectedTicket.id] ||
+      (selectedTicket.draftReply
+        ? { draft: selectedTicket.draftReply, model: selectedTicket.aiModel || null }
+        : null);
+
+    setAiDraftOpen(true);
+    setAiDraftError(null);
+    if (cached?.draft && !forceRefresh) {
+      return;
+    }
+
+    setAiDraftLoading(true);
+    try {
+      const result = await ticketService.getSmartReply(selectedTicket.id);
+      if (!result?.draft || !String(result.draft).trim()) {
+        throw new Error("AI không trả về nội dung gợi ý hợp lệ.");
+      }
+      setAiDraftByTicket((prev) => ({
+        ...prev,
+        [selectedTicket.id]: {
+          draft: String(result.draft).trim(),
+          model: result.model || null,
+          confidence: result.confidence ?? null,
+          based_on_similar: Boolean(result.based_on_similar),
+        },
+      }));
+    } catch (err) {
+      const status = err?.response?.status;
+      const serverMsg = err?.response?.data?.message;
+      let friendlyMsg =
+        (Array.isArray(serverMsg) ? serverMsg.join(". ") : serverMsg) ||
+        err?.message ||
+        "Không thể tạo gợi ý AI lúc này.";
+      if (status === 503) {
+        friendlyMsg =
+          "Dịch vụ gợi ý AI hiện chưa sẵn sàng (503). Vui lòng kiểm tra cấu hình hoặc hạn mức AI.";
+      } else if (status === 504 || err?.code === "ECONNABORTED") {
+        friendlyMsg = "Dịch vụ AI phản hồi quá chậm (504). Vui lòng thử lại.";
+      } else if (status === 502) {
+        friendlyMsg = "AI không tạo được bản nháp hợp lệ (502). Vui lòng thử lại.";
+      }
+      setAiDraftError(friendlyMsg);
+    } finally {
+      setAiDraftLoading(false);
+    }
+  };
+
+  // Task 5.4 & 5.5 — Gửi phản hồi qua POST /tickets/:id/reply
+  const sendReply = async (event) => {
     event.preventDefault();
-    if (!draft.trim()) return;
-    setRepliesByTicket((current) => ({
-      ...current,
-      [selectedTicketId]: [...(current[selectedTicketId] ?? []), draft.trim()],
-    }));
-    setDraft("");
-    setAttachmentName("");
+    if (!selectedTicket || sendingReply) return;
+    const content = draft.trim();
+    if (!content) return;
+
+    setSendingReply(true);
+    setActionFeedback(null);
+    try {
+      const result = await ticketService.sendReply(selectedTicket.id, {
+        content,
+        is_ai_draft: draftFromAi,
+      });
+      const deliveryFailed = result?.delivered === false;
+      const warningNote = deliveryFailed
+        ? result?.delivery_note ||
+          `Đã lưu vào CSDL nhưng kênh ${result?.channel || selectedTicket.channel} chưa xác nhận gửi thành công.`
+        : null;
+
+      setConversationMessages((prev) =>
+        mergeConversationMessages(prev, [
+          {
+            message_id: result?.message_id || `local-${Date.now()}`,
+            sender_type: "agent",
+            sender_name: currentAgent,
+            content,
+            created_at: new Date().toISOString(),
+            is_ai_draft: draftFromAi,
+            deliveryWarning: warningNote,
+          },
+        ]),
+      );
+
+      setTicketList((current) =>
+        current.map((item) =>
+          item.id === selectedTicket.id
+            ? {
+                ...item,
+                preview:
+                  content.slice(0, 75) + (content.length > 75 ? "..." : ""),
+              }
+            : item,
+        ),
+      );
+
+      setDraft("");
+      setDraftFromAi(false);
+
+      if (deliveryFailed) {
+        setActionFeedback({
+          type: "warning",
+          text: `⚠️ Tin nhắn đã được lưu vào CSDL nhưng gửi qua kênh ${selectedTicket.channel} chưa thành công. ${result?.delivery_note || ""}`.trim(),
+        });
+      } else {
+        setActionFeedback({
+          type: "success",
+          text: `Đã lưu và gửi phản hồi qua kênh ${selectedTicket.channel}.`,
+        });
+      }
+    } catch (error) {
+      const msg =
+        error?.response?.data?.message ||
+        error?.message ||
+        "Không thể gửi phản hồi. Vui lòng thử lại.";
+      setActionFeedback({
+        type: "error",
+        text: Array.isArray(msg) ? msg.join(". ") : msg,
+      });
+    } finally {
+      setSendingReply(false);
+    }
   };
 
   const handleStatusUpdate = async (nextStatus) => {
@@ -616,7 +1033,9 @@ function InboxScreen({ initialQuery = "", currentUser }) {
               <p>Ưu tiên những cuộc hội thoại cần được xử lý ngay.</p>
             </div>
             <div className="queue-live-status">
-              <i /> Live queue <span>{serverTotal} tickets</span>
+              <i className={wsConnected ? "ws-dot-online" : "ws-dot-reconnecting"} />{" "}
+              {wsConnected ? "Realtime Socket.IO" : "Live queue"}{" "}
+              <span>{serverTotal} tickets</span>
             </div>
           </div>
           <div className="unified-queue-toolbar">
@@ -764,7 +1183,8 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                   key={ticket.id}
                   onClick={() => {
                     setSelectedTicketId(ticket.id);
-                    setAiDraftOpen(true);
+                    setAiDraftOpen(Boolean(ticket.draftReply || aiDraftByTicket[ticket.id]));
+                    setAiDraftError(null);
                     setActionFeedback(null);
                   }}
                 >
@@ -972,6 +1392,16 @@ function InboxScreen({ initialQuery = "", currentUser }) {
               >
                 {selectedStatus === "closed" ? "Mở lại vé" : "Đóng vé"}
               </button>
+              <span
+                className={`detail-ws-badge ${wsConnected ? "is-live" : "is-reconnecting"}`}
+                title={
+                  wsConnected
+                    ? "Đã kết nối WebSocket /ws nhận tin nhắn realtime"
+                    : "Đang tự động đồng bộ hàng đợi"
+                }
+              >
+                <i /> {wsConnected ? "Realtime" : "Đồng bộ"}
+              </span>
             </div>
           </header>
           {actionFeedback && (
@@ -983,10 +1413,23 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                 borderRadius: "8px",
                 fontSize: "13px",
                 background:
-                  actionFeedback.type === "error" ? "#fef2f2" : "#ecfdf5",
-                color: actionFeedback.type === "error" ? "#b91c1c" : "#047857",
+                  actionFeedback.type === "error"
+                    ? "#fef2f2"
+                    : actionFeedback.type === "warning"
+                      ? "#fffbeb"
+                      : "#ecfdf5",
+                color:
+                  actionFeedback.type === "error"
+                    ? "#b91c1c"
+                    : actionFeedback.type === "warning"
+                      ? "#b45309"
+                      : "#047857",
                 border: `1px solid ${
-                  actionFeedback.type === "error" ? "#fecaca" : "#a7f3d0"
+                  actionFeedback.type === "error"
+                    ? "#fecaca"
+                    : actionFeedback.type === "warning"
+                      ? "#fde68a"
+                      : "#a7f3d0"
                 }`,
               }}
             >
@@ -1001,68 +1444,188 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                 <div className="timeline-date">
                   <span /> {formatDateHeader(selectedTicket.created_at)} <span />
                 </div>
-                <article className="customer-message">
-                  <Avatar initials={selectedTicket.initials} color="peach" />
-                  <div className="customer-message-content">
-                    <div className="customer-message-meta">
-                      <strong>{selectedTicket.customer}</strong>
-                      <time>{formatClockTime(selectedTicket.created_at)} · {selectedTicket.channel}</time>
-                    </div>
-                    <div className="customer-message-bubble">
-                      <p>
-                        {selectedTicket.message ||
-                          selectedTicket.preview ||
-                          selectedTicket.subject ||
-                          "Khách hàng không để lại nội dung chi tiết."}
-                      </p>
-                      {selectedTicket.attachment && (
-                        <div
-                          className="customer-attachment-card"
-                          aria-label="Tệp đính kèm của khách hàng"
+                {conversationError && (
+                  <p className="conversation-inline-warning" role="status">
+                    {conversationError}
+                  </p>
+                )}
+                {conversationMessages.length > 0 ? (
+                  conversationMessages.map((msg, idx) => {
+                    const msgAttachment =
+                      msg.attachments ||
+                      (idx === 0 && msg.sender_type === "customer"
+                        ? selectedTicket.attachment
+                        : null);
+                    if (msg.sender_type === "agent") {
+                      return (
+                        <article
+                          className="agent-message"
+                          key={msg.message_id || `${selectedTicket.id}-agent-${idx}`}
                         >
-                          <div className="customer-attachment-head">
-                            <Paperclip size={14} />
-                            <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
-                          </div>
-                          {selectedTicket.attachment.startsWith("data:image/") ||
-                            /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(selectedTicket.attachment) ||
-                            (selectedTicket.attachment.startsWith("http") && !selectedTicket.attachment.endsWith(".pdf")) ? (
-                            <a
-                              href={selectedTicket.attachment}
-                              target="_blank"
-                              rel="noreferrer"
-                              title="Bấm để xem ảnh kích thước gốc"
-                              className="customer-attachment-img-wrap"
-                            >
-                              <img
-                                src={selectedTicket.attachment}
-                                alt="Ảnh đính kèm"
-                                className="customer-attachment-img"
-                              />
-                            </a>
-                          ) : (
-                            <div className="customer-attachment-file-wrap">
-                              <FileText size={18} />
-                              <span>{selectedTicket.attachment}</span>
+                          <div className="agent-message-bubble">
+                            <div className="agent-message-head">
+                              <strong>{msg.sender_name || "Nhân viên CSKH"}</strong>
+                              {msg.is_ai_draft && (
+                                <span className="agent-ai-draft-pill">
+                                  <Sparkles size={11} /> AI Draft
+                                </span>
+                              )}
                             </div>
-                          )}
+                            <p>{msg.content}</p>
+                            <time
+                              className={
+                                msg.deliveryWarning ? "agent-time-warning" : ""
+                              }
+                              title={msg.deliveryWarning || undefined}
+                            >
+                              {formatClockTime(msg.created_at)} ·{" "}
+                              {msg.deliveryWarning
+                                ? "Đã lưu CSDL · Chưa gửi được kênh ngoài"
+                                : `Đã gửi (${selectedTicket.channel})`}
+                            </time>
+                          </div>
+                        </article>
+                      );
+                    }
+                    if (msg.sender_type === "system") {
+                      return (
+                        <div
+                          className="timeline-system-note"
+                          key={msg.message_id || `${selectedTicket.id}-sys-${idx}`}
+                          role="status"
+                        >
+                          <Clock3 size={14} /> {msg.content}
                         </div>
-                      )}
-                    </div>
-                    <span className="customer-message-time">{formatClockTime(selectedTicket.created_at)}</span>
-                  </div>
-                </article>
-                {(repliesByTicket[selectedTicket.id] ?? []).map((reply, index) => (
-                  <article
-                    className="agent-message"
-                    key={`${selectedTicket.id}-reply-${index}`}
-                  >
-                    <div className="agent-message-bubble">
-                      <p>{reply}</p>
-                      <time>Vừa xong · Đã gửi</time>
+                      );
+                    }
+                    return (
+                      <article
+                        className="customer-message"
+                        key={msg.message_id || `${selectedTicket.id}-cust-${idx}`}
+                      >
+                        <Avatar initials={selectedTicket.initials} color="peach" />
+                        <div className="customer-message-content">
+                          <div className="customer-message-meta">
+                            <strong>
+                              {msg.sender_name || selectedTicket.customer}
+                            </strong>
+                            <time>
+                              {formatClockTime(msg.created_at)} ·{" "}
+                              {selectedTicket.channel}
+                            </time>
+                          </div>
+                          <div className="customer-message-bubble">
+                            <p>{msg.content}</p>
+                            {msgAttachment && (
+                              <div
+                                className="customer-attachment-card"
+                                aria-label="Tệp đính kèm của khách hàng"
+                              >
+                                <div className="customer-attachment-head">
+                                  <Paperclip size={14} />
+                                  <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
+                                </div>
+                                {msgAttachment.startsWith("data:image/") ||
+                                /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(
+                                  msgAttachment,
+                                ) ||
+                                (msgAttachment.startsWith("http") &&
+                                  !msgAttachment.endsWith(".pdf")) ? (
+                                  <a
+                                    href={msgAttachment}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    title="Bấm để xem ảnh kích thước gốc"
+                                    className="customer-attachment-img-wrap"
+                                  >
+                                    <img
+                                      src={msgAttachment}
+                                      alt="Ảnh đính kèm"
+                                      className="customer-attachment-img"
+                                    />
+                                  </a>
+                                ) : (
+                                  <div className="customer-attachment-file-wrap">
+                                    <FileText size={18} />
+                                    <span>{msgAttachment}</span>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <span className="customer-message-time">
+                            {formatClockTime(msg.created_at)}
+                          </span>
+                        </div>
+                      </article>
+                    );
+                  })
+                ) : (
+                  <article className="customer-message">
+                    <Avatar initials={selectedTicket.initials} color="peach" />
+                    <div className="customer-message-content">
+                      <div className="customer-message-meta">
+                        <strong>{selectedTicket.customer}</strong>
+                        <time>
+                          {formatClockTime(selectedTicket.created_at)} ·{" "}
+                          {selectedTicket.channel}
+                        </time>
+                      </div>
+                      <div className="customer-message-bubble">
+                        <p>
+                          {selectedTicket.message ||
+                            selectedTicket.preview ||
+                            selectedTicket.subject ||
+                            "Khách hàng không để lại nội dung chi tiết."}
+                        </p>
+                        {selectedTicket.attachment && (
+                          <div
+                            className="customer-attachment-card"
+                            aria-label="Tệp đính kèm của khách hàng"
+                          >
+                            <div className="customer-attachment-head">
+                              <Paperclip size={14} />
+                              <span>TỆP ĐÍNH KÈM TỪ KHÁCH HÀNG</span>
+                            </div>
+                            {selectedTicket.attachment.startsWith("data:image/") ||
+                            /\.(png|jpe?g|gif|webp)(\?.*)?$/i.test(
+                              selectedTicket.attachment,
+                            ) ||
+                            (selectedTicket.attachment.startsWith("http") &&
+                              !selectedTicket.attachment.endsWith(".pdf")) ? (
+                              <a
+                                href={selectedTicket.attachment}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Bấm để xem ảnh kích thước gốc"
+                                className="customer-attachment-img-wrap"
+                              >
+                                <img
+                                  src={selectedTicket.attachment}
+                                  alt="Ảnh đính kèm"
+                                  className="customer-attachment-img"
+                                />
+                              </a>
+                            ) : (
+                              <div className="customer-attachment-file-wrap">
+                                <FileText size={18} />
+                                <span>{selectedTicket.attachment}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <span className="customer-message-time">
+                        {formatClockTime(selectedTicket.created_at)}
+                      </span>
                     </div>
                   </article>
-                ))}
+                )}
+                {conversationLoading && conversationMessages.length === 0 && (
+                  <p className="conversation-loading-hint" role="status">
+                    Đang tải lịch sử hội thoại từ máy chủ…
+                  </p>
+                )}
                 <div className="timeline-system-note" role="status">
                   <Sparkles size={14} /><TriageBadge ticket={selectedTicket} />
                   {selectedTicket.isAiBumped && " · AI đã nâng ưu tiên lên khẩn cấp"}
@@ -1076,7 +1639,7 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                         : `Vé được tạo ${formatRelativeTime(selectedTicket.created_at)}`}
                     </strong>
                     <small>
-                      {(repliesByTicket[selectedTicket.id] ?? []).length > 0
+                      {conversationMessages.some((m) => m.sender_type === "agent")
                         ? "Đã có phản hồi từ nhân viên CSKH"
                         : "Khách hàng đang chờ phản hồi đầu tiên"}
                     </small>
@@ -1086,53 +1649,116 @@ function InboxScreen({ initialQuery = "", currentUser }) {
               </div>
 
               <div className="ticket-reply-area">
-                {aiDraftOpen && (
-                  <aside
-                    className="ai-auto-draft-card"
-                    aria-label="AI Auto-Draft Card"
-                  >
-                    <div className="ai-draft-heading">
-                      <span className="ai-draft-icon">
-                        <Sparkles size={16} />
-                      </span>
-                      <span>
-                        <strong>AI Auto-Draft</strong>
-                        <small>Gợi ý phản hồi · Chuyên nghiệp, đồng cảm</small>
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Đóng bản nháp AI"
-                        onClick={() => setAiDraftOpen(false)}
+                {(() => {
+                  const activeAiDraft =
+                    aiDraftByTicket[selectedTicket.id] ||
+                    (selectedTicket.draftReply
+                      ? {
+                          draft: selectedTicket.draftReply,
+                          model: selectedTicket.aiModel || null,
+                        }
+                      : null);
+                  return (
+                    aiDraftOpen && (
+                      <aside
+                        className="ai-auto-draft-card"
+                        aria-label="AI Auto-Draft Card"
                       >
-                        <X size={15} />
-                      </button>
-                    </div>
-                    <p>{selectedTicket.draftReply}</p>
-                    <button
-                      type="button"
-                      className="ai-apply-button"
-                      onClick={() => {
-                        setDraft(selectedTicket.draftReply);
-                        setAiDraftOpen(false);
-                      }}
-                    >
-                      <Sparkles size={15} /> 1-Click Apply &amp; Insert
-                    </button>
-                  </aside>
-                )}
+                        <div className="ai-draft-heading">
+                          <span className="ai-draft-icon">
+                            <Sparkles size={16} />
+                          </span>
+                          <span>
+                            <strong>AI Auto-Draft</strong>
+                            <small>
+                              {activeAiDraft?.model
+                                ? `Model · ${activeAiDraft.model} · Gợi ý chuẩn mực`
+                                : "Gợi ý phản hồi · Chuyên nghiệp, đồng cảm"}
+                            </small>
+                          </span>
+                          <button
+                            type="button"
+                            aria-label="Đóng bản nháp AI"
+                            onClick={() => setAiDraftOpen(false)}
+                          >
+                            <X size={15} />
+                          </button>
+                        </div>
+                        {aiDraftLoading ? (
+                          <p className="ai-draft-loading" role="status">
+                            Đang đọc ngữ cảnh hội thoại và tạo câu trả lời gợi ý từ AI…
+                          </p>
+                        ) : aiDraftError ? (
+                          <div className="ai-draft-error-box" role="alert">
+                            <p>{aiDraftError}</p>
+                            <button
+                              type="button"
+                              className="ai-retry-button"
+                              onClick={() => void handleGenerateAiDraft(true)}
+                            >
+                              Thử lại
+                            </button>
+                          </div>
+                        ) : activeAiDraft?.draft ? (
+                          <>
+                            <p>{activeAiDraft.draft}</p>
+                            <div className="ai-draft-actions">
+                              <button
+                                type="button"
+                                className="ai-apply-button"
+                                onClick={() => {
+                                  setDraft(activeAiDraft.draft);
+                                  setDraftFromAi(true);
+                                  setAiDraftOpen(false);
+                                  setTimeout(
+                                    () => composerTextareaRef.current?.focus(),
+                                    0,
+                                  );
+                                }}
+                              >
+                                <Sparkles size={15} /> 1-Click Apply &amp; Insert
+                              </button>
+                              <button
+                                type="button"
+                                className="ai-regenerate-button"
+                                onClick={() => void handleGenerateAiDraft(true)}
+                              >
+                                Tạo lại nháp
+                              </button>
+                            </div>
+                          </>
+                        ) : (
+                          <p className="ai-draft-loading">
+                            Nhấn nút bên dưới để AI sinh bản nháp phản hồi theo ngữ cảnh.
+                          </p>
+                        )}
+                      </aside>
+                    )
+                  );
+                })()}
                 <button
                   type="button"
                   className="generate-ai-draft"
-                  onClick={() => setAiDraftOpen((open) => !open)}
+                  disabled={aiDraftLoading}
+                  onClick={() => void handleGenerateAiDraft(false)}
                 >
-                  <Sparkles size={15} /> Generate AI Draft Reply
+                  <Sparkles size={15} />{" "}
+                  {aiDraftLoading
+                    ? "Đang tạo bản nháp AI..."
+                    : "Generate AI Draft Reply"}
                 </button>
                 <form className="unified-reply-composer" onSubmit={sendReply}>
                   <textarea
+                    ref={composerTextareaRef}
                     aria-label="Soạn phản hồi"
                     placeholder={`Trả lời ${selectedTicket.customer}...`}
+                    disabled={sendingReply}
                     value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
+                    onChange={(event) => {
+                      const val = event.target.value;
+                      setDraft(val);
+                      if (!val.trim()) setDraftFromAi(false);
+                    }}
                     onKeyDown={(event) => {
                       if (event.key === "Enter" && !event.shiftKey) {
                         event.preventDefault();
@@ -1140,37 +1766,27 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                       }
                     }}
                   />
-                  {attachmentName && (
-                    <span className="composer-attachment-name">
-                      <Paperclip size={13} /> {attachmentName}
-                    </span>
-                  )}
-                  <input
-                    ref={attachmentRef}
-                    type="file"
-                    className="composer-file-input"
-                    onChange={(event) =>
-                      setAttachmentName(event.target.files?.[0]?.name ?? "")
-                    }
-                  />
                   <div className="unified-composer-actions">
                     <button
                       type="button"
                       className="unified-attach-button"
-                      aria-label="Đính kèm file"
-                      onClick={() => attachmentRef.current?.click()}
+                      aria-label="Đính kèm file (sắp hỗ trợ)"
+                      disabled
+                      title="Đính kèm tệp phản hồi sẽ được hỗ trợ ở phiên bản tiếp theo"
                     >
                       <Paperclip size={17} />
                     </button>
                     <span className="unified-composer-hint">
-                      Enter để gửi · Shift + Enter xuống dòng
+                      {draftFromAi
+                        ? "✨ Đang dùng bản nháp AI (có thể chỉnh sửa trước khi gửi)"
+                        : "Enter để gửi · Shift + Enter xuống dòng"}
                     </span>
                     <button
                       type="submit"
                       className="unified-send-button"
-                      disabled={!draft.trim()}
+                      disabled={!draft.trim() || sendingReply}
                     >
-                      <span>Send Reply</span>
+                      <span>{sendingReply ? "Đang gửi..." : "Send Reply"}</span>
                       <Send size={15} />
                     </button>
                   </div>
@@ -3033,8 +3649,34 @@ function TicketManagement({ initialSearch = "", currentUser }) {
 
       <TicketFeedStatus state={feedState} />
       <section className="ticket-management-panel">
-      {assignmentTicket && canAssign && <AssignTicketModal key={assignmentTicket.id} ticket={assignmentTicket}
-        onClose={() => setAssignmentTicket(null)} onAssigned={() => setRefreshKey(key => key + 1)} />}
+      {assignmentTicket && canAssign && (
+        <AssignTicketModal
+          key={assignmentTicket.id}
+          ticket={assignmentTicket}
+          onClose={() => setAssignmentTicket(null)}
+          onAssigned={(updated) => {
+            const payload = updated?.data || updated;
+            const assignedName = payload?.assigned_agent?.full_name || "";
+            setRows((prev) =>
+              prev.map((row) =>
+                row.id === assignmentTicket.id
+                  ? {
+                      ...row,
+                      assigneeId: payload?.assigned_agent_id || row.assigneeId,
+                      assignee: assignedName || row.assignee,
+                    }
+                  : row,
+              ),
+            );
+            setRefreshKey((key) => key + 1);
+            showToast(
+              assignedName
+                ? `Đã phân công ${assignmentTicket.id} cho ${assignedName}`
+                : `Đã cập nhật phân công ${assignmentTicket.id}`,
+            );
+          }}
+        />
+      )}
         <div className="ticket-toolbar">
           <label className="ticket-search">
             <Search size={16} />

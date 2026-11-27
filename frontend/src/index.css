@@ -7060,3 +7060,230 @@ tbody tr:hover td {
   color: #f3f4f6;
   border-color: #374151;
 }
+
+
+/* Sprint 5 — Unified Inbox Realtime, Conversation & AI Smart Reply */
+.queue-live-status i.ws-dot-online {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.22);
+}
+.queue-live-status i.ws-dot-reconnecting {
+  background: #f59e0b;
+}
+.detail-ws-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+.detail-ws-badge i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+}
+.detail-ws-badge.is-reconnecting {
+  background: #fffbeb;
+  color: #b45309;
+  border-color: #fde68a;
+}
+.detail-ws-badge.is-reconnecting i {
+  background: #f59e0b;
+}
+.agent-message-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  opacity: 0.92;
+}
+.agent-ai-draft-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.agent-message-bubble time.agent-time-warning {
+  color: #fde68a;
+  font-weight: 600;
+}
+.conversation-inline-warning,
+.conversation-loading-hint {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  background: #f8fafc;
+  color: #475569;
+  border: 1px solid #e2e8f0;
+  text-align: center;
+}
+.ai-draft-loading {
+  margin: 10px 0;
+  color: #047857;
+  font-size: 12.5px;
+  font-style: italic;
+}
+.ai-draft-error-box {
+  margin: 10px 0 4px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+}
+.ai-draft-error-box p {
+  margin: 0 0 8px;
+  color: #b91c1c;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ai-draft-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ai-regenerate-button,
+.ai-retry-button {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ai-regenerate-button:hover,
+.ai-retry-button:hover {
+  background: #f1f5f9;
+}
+.generate-ai-draft:disabled,
+.unified-attach-button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.app-shell-dark .detail-ws-badge {
+  background: rgba(16, 185, 129, 0.15);
+  color: #6ee7b7;
+  border-color: rgba(16, 185, 129, 0.3);
+}
+.app-shell-dark .detail-ws-badge.is-reconnecting {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.3);
+}
+.app-shell-dark .ai-regenerate-button,
+.app-shell-dark .ai-retry-button {
+  background: #1e293b;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+
+
+/* Fix AssignTicketModal layout, close button & footer buttons */
+.ticket-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.ticket-dialog-close {
+  display: grid;
+  width: 32px;
+  height: 32px;
+  place-items: center;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #64748b;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.ticket-dialog-close:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+.assign-current-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 13px;
+  border-radius: 8px;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  font-size: 13px;
+  color: #166534;
+}
+.assign-hint-box {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  color: #047857;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.assign-error-box {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #fef2f2;
+  border: 1px solid #fecaca;
+  color: #b91c1c;
+  font-size: 13px;
+}
+.ticket-dialog-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid #edf1ee;
+}
+.secondary-button {
+  display: inline-flex;
+  min-height: 40px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 16px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.secondary-button:hover {
+  background: #f8fafc;
+}
+.app-shell-dark .ticket-dialog-close,
+.app-shell-dark .secondary-button {
+  background: #1e293b;
+  color: #e2e8f0;
+  border-color: #334155;
+}
+.app-shell-dark .assign-current-status,
+.app-shell-dark .assign-hint-box {
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: #6ee7b7;
+}

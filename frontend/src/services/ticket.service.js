@@ -128,15 +128,65 @@ export const ticketService = {
      * Lấy danh sách Agent đang hoạt động (Task 4.7 - Lộc)
      * Endpoint: GET /api/v1/tickets/agents
      */
-    async assignTicketAuto(ticketId) {
+    async assignTicketAuto(ticketId, options = {}) {
         if (!ticketId) throw new Error('Vui lòng chọn Ticket');
-        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/assign-round-robin`, {});
+        const body = options?.force ? { force: true } : {};
+        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/assign-round-robin`, body);
         return response.data || response;
     },
 
     async getActiveAgents() {
         const response = await api.get('/tickets/agents');
         return response?.data?.data ?? response?.data ?? [];
+    },
+
+    /**
+     * Lấy lịch sử hội thoại gộp kênh của Ticket (Task 5.1 & 5.5)
+     * Endpoint: GET /api/v1/tickets/:id/conversation
+     */
+    async getConversation(id, params = { page: 1, limit: 100 }, options = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const response = await api.get(
+            `/tickets/${encodeURIComponent(id)}/conversation`,
+            { params, signal: options.signal },
+        );
+        return response?.data || response;
+    },
+
+    /**
+     * Gửi phản hồi của nhân viên CSKH ra đúng kênh khách hàng (Task 5.4 & 5.5)
+     * Endpoint: POST /api/v1/tickets/:id/reply
+     */
+    async sendReply(id, payload = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const content = typeof payload === 'string' ? payload : payload?.content;
+        if (!content || !String(content).trim()) {
+            throw new Error('Nội dung phản hồi không được để trống');
+        }
+        const body = {
+            content: String(content).trim(),
+        };
+        if (typeof payload === 'object' && payload?.is_ai_draft !== undefined) {
+            body.is_ai_draft = Boolean(payload.is_ai_draft);
+        }
+        const response = await api.post(
+            `/tickets/${encodeURIComponent(id)}/reply`,
+            body,
+        );
+        return response?.data || response;
+    },
+
+    /**
+     * Gọi AI tạo bản nháp câu trả lời chuẩn mực từ lịch sử hội thoại (Task 5.2 & 5.7)
+     * Endpoint: GET /api/v1/tickets/:id/smart-reply
+     */
+    async getSmartReply(id, options = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const response = await api.get(
+            `/tickets/${encodeURIComponent(id)}/smart-reply`,
+            { timeout: 65000, signal: options.signal },
+        );
+        return response?.data || response;
     },
 };
 
@@ -167,7 +217,7 @@ export function watchTickets(params, onUpdate, onError) {
         } catch {
             if (!disposed) onError?.();
         } finally {
-            if (!disposed) timer = setTimeout(refresh, 5000);
+            if (!disposed) timer = setTimeout(refresh, 3000);
         }
     };
     void refresh();
