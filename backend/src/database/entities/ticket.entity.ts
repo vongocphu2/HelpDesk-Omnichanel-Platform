@@ -6,7 +6,7 @@ import { Channel } from './channel.entity.js';
 import { SlaPolicy } from './sla-policy.entity.js';
 import { TicketMessage } from './ticket-message.entity.js';
 import { TicketStatusHistory } from './ticket-status-history.entity.js';
-
+import { Company } from './company.entity.js';
 @Entity('tickets')
 export class Ticket {
     @PrimaryGeneratedColumn('uuid')
@@ -91,7 +91,12 @@ export class Ticket {
 
     @Column({ type: 'text', nullable: true })
     ai_draft_reply: string | null;
-
+    @Column({ type: 'uuid', nullable: true })
+    company_id: string | null;  
+    // **Quan hệ ManyToOne tới Company**
+    @ManyToOne(() => Company, (company) => company.tickets, { nullable: true, onDelete: 'SET NULL' })
+    @JoinColumn({ name: 'company_id' })
+    company: Relation<Company> | null;
 
     @ManyToOne(() => User, (user) => user.created_tickets, { onDelete: 'RESTRICT' })
     @JoinColumn({ name: 'customer_id' })
@@ -113,9 +118,11 @@ export class Ticket {
     @JoinColumn({ name: 'sla_id' })
     sla: Relation<SlaPolicy> | null;
 
+
     @OneToMany(() => TicketMessage, (message) => message.ticket)
     messages: Relation<TicketMessage>[];
 
     @OneToMany(() => TicketStatusHistory, (history) => history.ticket)
     status_history: Relation<TicketStatusHistory>[];
+
 }

@@ -1,0 +1,42 @@
+﻿BẢNG PHÂN CÔNG VAI TRÒ & KIẾN TRÚC MULTI-TENANT HELPDESK+ (NHÓM 4 THÀNH VIÊN),,,,,,,
+Dự án: HelpDesk+ (C1SE.92) • GVHD: ThS. Võ Văn Thuận • Mô hình SaaS Đa cửa hàng & AI xử lý tại Nhánh Message (Trước CSKH) • Đủ phần Code bảo vệ cho cả 4 thành viên,,,,,,,
+I. PHÂN ĐỊNH VAI TRÒ & PHẠM VI TRÁCH NHIỆM 4 THÀNH VIÊN CHÍNH THỨC,,,,,,,
+STT,Họ và tên,MSSV,Vai trò chính trong dự án,Trách nhiệm chi tiết trong đồ án,Module / Thành phần phụ trách chính,Tổng giờ,
+1,Võ Ngọc Phú,29211162610,"Scrum Master, Lead Developer
+(Backend, Multi-Tenant & AI)","• Điều phối tiến độ Agile/Scrum, quản lý tích hợp các nhánh code của 4 thành viên.
+• Thiết kế CSDL Multi-Tenant: bảng tenants, cột tenant_id, external_customer_id và bảo mật PostgreSQL RLS.
+• Xây dựng TenantGuard (xác thực JWT, Site Key, API Key) & API POST /integrations/sync đồng bộ đơn hàng từ Shop A/B.
+• Phụ trách lõi Gemini AI Copilot tại Nhánh Message (Trước CSKH): tắt Auto-Pilot (allowSend=false), đọc cảm xúc đẩy Priority = URGENT lên đầu hàng đợi & sinh AI Draft Reply.","Migration tenants + PostgreSQL RLS, TenantGuard (JWT/SiteKey/APIKey), API Sync Đơn hàng, Gemini AI Copilot (Urgent Bump & AI Draft), API Thống kê SLA theo Shop",,
+2,Võ Thị Thu Lộc,29209224248,"Developer
+(Backend Queue, Realtime & Multi-Shop Channels)","• Phụ trách cụm Hàng đợi Redis + BullMQ trong Nhánh Message (Trước CSKH) để gọi AI bất đồng bộ không làm nghẽn API.
+• Nâng cấp thuật toán chia việc tự động Round-robin cô lập theo từng cửa hàng (tenant_id).
+• Nâng cấp Multi-Tenant Channel Adapters: Webhook Telegram động (/webhooks/telegram/:channelId), đọc Bot Token & IMAP/SMTP riêng từng Shop từ channels.config_json.
+• Tách phòng Socket.IO ChatGateway (/ws) theo tenant_id + kênh Web Widget; cập nhật OutboundDispatcher & tài liệu SRS/SAD.","BullMQ Message Worker, Round-robin theo Tenant, Multi-Bot Telegram Webhook, Multi-Shop Email IMAP/SMTP, Socket.IO Tenant Rooms, OutboundDispatcher, Tài liệu SRS/SAD",,
+3,Võ Hồng Phúc,29219021591,"Lead Developer
+(Frontend Lead, Unified Inbox & Web Widget)","• Phụ trách kiến trúc Frontend React.js + Vite + Tailwind CSS cho toàn hệ thống.
+• Xây dựng Embeddable Web Widget (bong bóng chat nhúng vào website bán hàng bằng Site Key + Customer ID, chat realtime qua /ws).
+• Nâng cấp Unified Inbox đa cửa hàng: hiển thị tên Shop đang trực, thẻ thông tin Khách hàng & Đơn hàng đồng bộ từ Shop, cùng khung 1-click duyệt & gửi AI Draft.
+• Kết nối API thật cho tab Kênh hỗ trợ (SettingsPage.jsx) để từng cửa hàng cấu hình Telegram Bot Token và Email riêng.","Embeddable Web Widget (Site Key + Customer ID), Unified Inbox (Thẻ Đơn hàng + AI Draft 1-Click), UI Cấu hình Kênh theo Shop, Ticket Queue & Bộ lọc, WebSocket Client",,
+4,Trương Đình Thảo Đoan,29204138095,"Developer & QA Chuyên trách
+(Full-stack Workspace Keys, Dashboard & Testing)","• [CODE BACKEND]: Xây dựng TenantsModule (TenantsController & TenantsService: xem/cập nhật thông tin Shop, tạo mới & xoay vòng Site Key / API Key).
+• [CODE FRONTEND]: Xây dựng màn hình DashboardCharts.jsx (Recharts thống kê SLA & Cảm xúc theo Shop) VÀ giao diện Tab Tổ chức/Workspace tự động sinh mã nhúng <script>.
+• [CODE WEB MẪU & AUTO-TEST]: Code 2 trang bán hàng mẫu (demo-storefront/: Shop Quần Áo A & Shop Phụ Kiện B) gắn mã nhúng + viết Integration Test (tenant-isolation.spec.ts).
+• Chủ trì kiểm thử cách ly Tenant RLS, test hiệu năng (< 500ms), quay Video Demo 2 Shop, viết Test Report & Slide bảo vệ.","Backend TenantsModule (CRUD & Key Rotation), Frontend DashboardCharts.jsx (Recharts), UI Workspace & Sinh mã nhúng <script>, 2 Web mẫu Shop Quần Áo A/B, Code Auto-Test (tenant-isolation.spec.ts), Test Report & Slide",,
+II. CƠ CHẾ 2 TÍNH NĂNG AI TẠI NHÁNH MESSAGE (TRƯỚC CSKH) — ĐÃ TẮT AUTO-PILOT CHATBOT THEO GÓP Ý GVHD,,,,,,,
+STT,Tên tính năng AI,Vấn đề thực tế giải quyết,Cơ chế hoạt động & Luồng xử lý AI,Tác vụ tự động trên hệ thống,Giao diện & Trải nghiệm (UI/UX),Phân công phụ trách (4 thành viên),
+1,"1. Đọc thái độ cảm xúc & Phát hiện từ ngữ gấp rút
+(Sentiment & Urgency Detection)","Khách hàng gặp lỗi nghiêm trọng thường bức xúc hoặc dùng từ ngữ cấp bách. Nếu xếp hàng bình thường sẽ bị xử lý chậm, vi phạm SLA.","• Khi khách hàng của Shop A/B nhắn qua Web Widget, Email hoặc Telegram -> NestJS đẩy vào hàng đợi BullMQ tại cụm Nhánh Message & Ticket.
+• Gemini AI Copilot đọc tin nhắn NGAY TRƯỚC BƯỚC PHÂN CÔNG NHÂN VIÊN để trích xuất thái độ bức xúc & từ khóa cấp bách ('giao nhầm size', 'gấp', 'ngay lập tức').","ĐẨY LÊN ĐẦU HÀNG ĐỢI TRƯỚC KHI PHÂN CÔNG:
+• Gắn Priority = 'URGENT' trực tiếp vào Ticket tại khối Message & Ticket.
+• Đẩy Ticket lên vị trí đầu tiên khi phân công (Round-robin) sang Unified Inbox của Shop đó.",Hiển thị nhãn Badge cảm xúc (đỏ/vàng/xanh) và nhãn khẩn cấp 🔥 URGENT nổi bật trên danh sách Ticket và Unified Inbox.,"• BE: Phú (Prompting & Logic bump)
+• BE Queue: Lộc (Pipeline đưa tin vào AI)
+• FE: Phúc (Badge UI & Queue)
+• QA: Đoan (Kiểm định độ chính xác)",
+2,"2. Gợi ý câu trả lời chuẩn mực
+(AI Auto-Draft Smart Reply)","Nhân viên CSKH tốn nhiều thời gian gõ từng câu trả lời thủ công hoặc tra cứu quy trình, dẫn đến phản hồi chậm trễ và văn phong không đồng nhất.","• Ngay trong cùng lượt xử lý tại Nhánh Message (hoặc khi nhân viên yêu cầu tạo lại), Gemini AI quét nội dung khách hỏi + thông tin đơn hàng của Shop.
+• Sinh sẵn câu trả lời nháp lịch sự, lưu vào trường ai_draft_reply của Ticket trước khi đẩy tới nhân viên (tuyệt đối KHÔNG tự gửi thẳng cho khách).","TRỢ LÝ SOẠN NHÁP (KHÔNG LÀM CHATBOT):
+• Đã khóa cờ Auto-Pilot (allowSend = false); chuyển Chatbot tự trả lời sang mục Hướng phát triển.
+• 100% phản hồi ra kênh của Shop phải do nhân viên CSKH duyệt và bấm gửi trên Unified Inbox.",Khung 'AI Suggested Response' tích hợp ngay trên Unified Inbox với 2 nút bấm: 'Áp dụng vào ô chat' (1-Click Insert) và 'Gửi ngay'.,"• BE: Phú (Prompting & API sinh câu)
+• FE: Phúc (Khung gợi ý & 1-Click)
+• QA: Đoan (Kiểm tra độ chuẩn mực)
+• Outbound: Lộc (Gửi phản hồi đúng kênh)",

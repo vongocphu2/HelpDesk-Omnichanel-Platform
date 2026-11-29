@@ -1,3 +1,4 @@
+export * from './company.entity.js';
 export * from './role.entity.js';
 export * from './team.entity.js';
 export * from './user.entity.js';

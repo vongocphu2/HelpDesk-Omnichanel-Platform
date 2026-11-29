@@ -1,0 +1,43 @@
+﻿BẢNG PHÂN CHIA CHI TIẾT TASK 1.8 (FIGMA) CHO 4 THÀNH VIÊN,,,,,,,,
+"Do Hùng không làm nên Task 1.8 được phân bổ lại: Phú (Data Specs - không vẽ), Phúc (Core Inbox/AI), Lộc (Portal/Modal), Đoan (Dashboard & Prototype)",,,,,,,,
+1. BẢNG PHÂN CHIA CÔNG VIỆC TRONG TASK 1.8 (4 THÀNH VIÊN GÁNH),,,,,,,,
+Mã Task,Thành viên,Vai trò đảm nhiệm,Màn hình (Frame) phụ trách,Chi tiết công việc cần làm trên Figma,Thời gian,Sản phẩm bàn giao,,
+Task 1.8a,Võ Ngọc Phú,Scrum Master & Data Specs,Tài liệu kịch bản chung,"• Soạn thảo Mock Data kịch bản demo: khách Alex Morgan bị trừ tiền thẻ nhưng báo lỗi 500.
+• Định nghĩa thông số AI: cảm xúc 'Bực bội / Frustrated (88%)', nhãn khẩn cấp '🔥 URGENT'.
+• Soạn câu trả lời mẫu chuẩn mực nghiệp vụ cho AI Auto-Draft.
+• Nghiệm thu kỹ thuật đối chiếu các trường trên Figma với CSDL 9 bảng của Lộc.",2.0h,File kịch bản dữ liệu Demo & Tiêu chí nghiệm thu UI,,
+Task 1.8b,Võ Hồng Phúc,"Lead Frontend Designer
+(VẼ FIGMA CORE)","• Base 2: Unified Inbox Queue
+• Base 3: Ticket Detail Timeline
+• Base 4: AI Auto-Draft Card","• Xây dựng Component System: Tone cam (#F97316), Trắng (#FFFFFF), Typography, Button, Badge nguồn kênh.
+• Base 2: Danh sách ticket, thẻ ticket Alex Morgan, Badge đỏ '🔥 AI Urgent (Priority Bump)', chip lọc khẩn cấp.
+• Base 3 & 4: Khung chat Timeline, nút lấp lánh '✦ Generate AI Draft', card gợi ý câu trả lời AI nổi trên ô nhập liệu với nút '1-Click Apply & Insert'.",5.5h,"Component System & 3 Frame Base 2, 3, 4 trên Figma",,
+Task 1.8c,Võ Thị Thu Lộc,"Backend Designer hỗ trợ
+(VẼ FIGMA PORTAL & MODAL)","• Base 1: Customer Portal Form
+• Base 1.1: Ticket Success State
+• Base 5: Assign Agent Modal","• Base 1: Form tiếp nhận yêu cầu công khai từ khách hàng (Họ tên, email, tiêu đề, mô tả lỗi, đính kèm file, nút Submit Ticket).
+• Base 1.1: Màn hình thông báo gửi yêu cầu thành công, mã #TK-1082.
+• Base 5: Pop-up modal phân công ticket cho nhân viên hỗ trợ (Phú, Lộc, Phúc, Đoan) hoặc chế độ tự động Round-Robin.",3.5h,"3 Frame Base 1, 1.1, 5 trên Figma chuẩn tone cam - trắng",,
+Task 1.8d,Trương Đình Thảo Đoan,"QA / Prototype Interaction Lead
+(VẼ DASHBOARD & NỐI DÂY)","• Base 6: SLA & Sentiment Dashboard
+• Nối dây toàn bộ luồng Prototype","• Base 6: Giao diện Dashboard báo cáo thống kê biểu đồ SLA và biểu đồ tỷ lệ cảm xúc khách hàng.
+• Nối dây tương tác Prototype (15 sự kiện nút bấm) giữa 6 Base theo đúng bảng thông số kỹ thuật.
+• Cấu hình hiệu ứng: Push Left 300ms, Dissolve 200ms, Slide In Bottom 250ms, Smart Animate 150ms.
+• Kiểm thử kịch bản chạy thử (Click-through walk-through) bằng nút Play trên Figma.",4.0h,Frame Base 6 & Bản Prototype Figma bấm tương tác mượt mà 100%,,
+2. BẢNG THÔNG SỐ 15 SỰ KIỆN NỐI MŨI TÊN PROTOTYPE TRÊN FIGMA (ĐỂ ĐOAN NỐI DÂY),,,,,,,,
+STT,Màn hình gốc (Source Frame),Nút bấm / Phần tử kích hoạt,Sự kiện (Trigger),Hành động (Action),Màn hình đích (Destination),Hiệu ứng chuyển động (Animation),,
+1,Base 1 (Customer Portal - Lộc vẽ),Nút cam 'Submit Ticket',On Click,Navigate To,Base 1.1 (Ticket Success - Lộc vẽ),Push (Left) - Ease Out 300ms,,
+2,Base 1 (Customer Portal - Lộc vẽ),Link icon 'Chat via Telegram',On Click,Open Link,https://t.me/HelpDeskAI_Bot,Mở tab trình duyệt ngoài,,
+3,Base 2 (Unified Inbox - Phúc vẽ),Chip lọc '🔥 AI Urgent Bump',On Click,Navigate To / State,Base 2 (Filtered Queue),Smart Animate - 200ms,,
+4,Base 2 (Unified Inbox - Phúc vẽ),Thẻ ticket 'Alex Morgan #TK-1082',On Click,Navigate To,Base 3 (Ticket Detail - Phúc vẽ),Dissolve - 200ms,,
+5,Base 2 (Unified Inbox - Phúc vẽ),Menu 'Analytics & SLA',On Click,Navigate To,Base 6 (Dashboard - Đoan vẽ),Instant,,
+6,Base 3 (Ticket Detail - Phúc vẽ),Nút '← Quay lại Hàng đợi',On Click,Navigate To,Base 2 (Unified Inbox),Push (Right) - Ease Out 250ms,,
+7,Base 3 (Ticket Detail - Phúc vẽ),Nút '✦ Generate AI Draft',On Click,Open Overlay,Base 4 (AI Draft Card - Phúc vẽ),Slide In (Bottom) - Ease Out 250ms,,
+8,Base 3 (Ticket Detail - Phúc vẽ),Dropdown 'Assignee' (Phân công),On Click,Open Overlay,Base 5 (Assign Modal - Lộc vẽ),"Fade In (Centered, Blur 40%)",,
+9,Base 4 (AI Draft Card - Phúc vẽ),Nút cam '1-Click Apply & Insert',On Click,Swap / Navigate,Base 4.1 (Composer Filled),Smart Animate - 150ms,,
+10,Base 4 (AI Draft Card - Phúc vẽ),Nút 'Regenerate Draft' (Tạo lại),On Click,Change To,Base 4 (Variant 2),Smart Animate - 400ms,,
+11,Base 4 (AI Draft Card - Phúc vẽ),Nút 'Dismiss' (Bỏ qua),On Click,Close Overlay,Base 3 (Ticket Detail),Fade Out - 150ms,,
+12,Base 4.1 (Composer Filled),Nút cam 'Send Reply',On Click,Navigate To,Base 3.1 (Updated Timeline),Smart Animate - 250ms,,
+13,Base 5 (Assign Modal - Lộc vẽ),Radio chọn 'Phú Võ (Lead)',On Click,Select State,Base 5 (Selected State),Instant,,
+14,Base 5 (Assign Modal - Lộc vẽ),Nút cam 'Confirm Assignment',On Click,Close Overlay,Base 3 (Ticket Detail),Dissolve - 200ms,,
+15,Base 6 (Dashboard - Đoan vẽ),Menu 'Unified Inbox',On Click,Navigate To,Base 2 (Unified Inbox),Instant,,

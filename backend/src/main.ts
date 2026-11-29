@@ -50,9 +50,9 @@ async function bootstrap() {
 
   await app.listen(port);
 
-  logger.log(`🚀 Server chạy tại:      http://localhost:${port}/${cleanPrefix}`);
-  logger.log(`📑 Swagger UI tại:       http://localhost:${port}/api/docs`);
-  logger.log(`🩺 Health check tại:     http://localhost:${port}/${cleanPrefix}/health`);
+  logger.log(` Server chạy tại:      http://localhost:${port}/${cleanPrefix}`);
+  logger.log(` Swagger UI tại:       http://localhost:${port}/api/docs`);
+  logger.log(` Health check tại:     http://localhost:${port}/${cleanPrefix}/health`);
 }
 
 void bootstrap();

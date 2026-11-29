@@ -1,0 +1,78 @@
+﻿"ĐẶC TẢ KỸ THUẬT CHUYỂN ĐỔI MULTI-TENANT, FILE CODE CỤ THỂ & KỊCH BẢN TEST 2 WEB BÁN HÀNG (SPRINT 6–7)",,,,,,,
+"Bảng tra cứu chi tiết cho Scrum Master (Phú) và từng thành viên: Ai làm Task nào, sửa/tạo File nào, nghiệm thu ra sao và trả lời Hội đồng thế nào",,,,,,,
+I. CHI TIẾT CÁC ĐẦU VIỆC CODE & KIỂM THỬ GIAI ĐOẠN CHUYỂN ĐỔI KIẾN TRÚC (SPRINT 6 & SPRINT 7),,,,,,,
+Mã Task,Phụ trách,Phân loại,Khối trên Sơ đồ Kiến trúc,File Code Tạo mới / Chỉnh sửa,Nội dung kỹ thuật cần thực hiện chi tiết,Tiêu chí Nghiệm thu (DoD),Điểm nhấn bảo vệ trước Hội đồng
+6.3,Phú,Thêm DB + RLS,PostgreSQL (RLS),"backend/src/database/entities/tenant.entity.ts
+backend/src/database/migrations/*-AddMultiTenantRls.ts
+ticket.entity.ts, user.entity.ts, channel.entity.ts","• Tạo bảng tenants (tenant_id, name, slug, site_key, api_key_hash, status).
+• Thêm cột tenant_id (gán mặc định Shop A cho dữ liệu cũ), external_customer_id, order_metadata (JSONB).
+• Bật ENABLE ROW LEVEL SECURITY theo current_setting('app.current_tenant_id').",Chạy migration thành công không mất dữ liệu cũ; query thử khác tenant_id trả về rỗng.,Giải thích cơ chế cách ly dữ liệu đa cửa hàng bằng PostgreSQL RLS ở tầng Database.
+6.4,Phú,Thêm BE Guard & API,"NestJS Gateway &
+Hệ thống Shop A/B","backend/src/modules/auth/tenant.guard.ts
+backend/src/modules/integrations/integrations.controller.ts","• Viết TenantGuard tự động nhận diện tenant_id từ 3 nguồn: JWT (nhân viên), Header X-Site-Key (Web Widget), Header X-API-Key (Server Shop).
+• Viết API POST /api/integrations/sync nhận thông tin khách (external_customer_id) & đơn hàng từ Shop.",Gửi request thiếu/sai Site Key hoặc API Key bị chặn 401/403; gửi đúng lưu đúng Shop.,Phân biệt rõ vì sao Widget dùng Site Key công khai còn Server Shop đồng bộ đơn dùng API Key bí mật.
+6.5,Phú,"Tắt Auto-Pilot &
+Sửa AIBE","Gemini AI Copilot
+(Nhánh Message)","backend/src/modules/ai/ai.processor.ts
+backend/src/modules/ai/decision-gate.service.ts
+backend/src/modules/tickets/tickets.service.ts","• Đặt allowSend = false (AI_AUTO_PILOT_ENABLED=false) để khóa nhánh tự trả lời khách.
+• Tinh chỉnh prompt Gemini đọc kèm thông tin đơn hàng của Shop để gắn Priority = URGENT và lưu ai_draft_reply trước khi phân công.
+• Cập nhật API thống kê SLA/Sentiment lọc theo tenant_id.","Khách nhắn gấp -> Ticket tự nhảy lên đầu hàng đợi với nhãn URGENT + có sẵn bản nháp, không tự gửi tin cho khách.","Chứng minh AI xử lý tại Nhánh Message (trước CSKH) hỗ trợ ưu tiên & soạn nháp, không phải Chatbot."
+6.1,Lộc,Hoàn thiện Queue,"Redis + BullMQ
+(Nhánh Message)","backend/src/modules/ai/ai.processor.ts
+backend/src/modules/ai/ticket-triage.service.ts","• Chuẩn hóa hàng đợi BullMQ nhận job ngay khi Message mới vào hệ thống, retry an toàn khi mạng chập chờn và truyền kèm tenant_id.",API tạo ticket phản hồi < 200ms dù Gemini mất 2–3s phân tích ngầm.,Giải thích vai trò hàng đợi BullMQ chống nghẽn cổ chai khi nhiều khách nhắn cùng lúc.
+6.2,Lộc,"Sửa BE Routing &
+Socket","Message & Ticket &
+ChatGateway (/ws)","backend/src/modules/tickets/round-robin-assignment.service.ts
+backend/src/modules/tickets/tickets.gateway.ts","• Sửa Round-robin chỉ xoay vòng giữa các Agent thuộc cùng tenant_id.
+• Tách phòng Socket.IO thành room 'tenant:<tenantId>' (cho CSKH) và 'widget:<ticketCode>' (cho khách chat trên Web Widget).",Ticket của Shop A chỉ chia cho nhân viên Shop A; mở 2 tab Shop A & B không nhận nhầm sự kiện realtime.,Trình bày thuật toán chia việc xoay vòng theo từng Shop và cô lập phòng WebSocket.
+6.8,Lộc,Sửa BE Đa kênh,"Telegram & IMAP /
+Reply & Dispatcher","backend/src/modules/telegram/telegram.controller.ts
+backend/src/modules/email/email.service.ts
+backend/src/modules/tickets/outbound-dispatcher.service.ts","• Đổi route sang POST /api/webhooks/telegram/:channelId, tra cứu bot_token riêng từ channels.config_json.
+• Cập nhật IMAP/SMTP & OutboundDispatcherService gửi phản hồi bằng đúng Bot Token Telegram / tài khoản SMTP của Shop đó.","Cắm 2 Bot Telegram thật của Shop A và Shop B chạy song song, CSKH trả lời đi ra đúng Bot của từng Shop.",Giải thích cách 1 Backend duy nhất phục vụ nhiều Bot Telegram và nhiều hộp mail cửa hàng khác nhau.
+6.9,Phúc,Thêm mới FE Widget,"Web Widget
+(Site Key + Customer ID)","frontend/src/widget/HelpDeskWidget.jsx
+backend/public/widget.js (hoặc route nhúng iframe/script)","• Thiết kế nút bong bóng chat góc phải màn hình nhận cấu hình data-site-key, customer_id, customer_name, order_code.
+• Gửi tin nhắn tạo Ticket và lắng nghe phản hồi realtime từ nhân viên CSKH qua Socket.IO (/ws).","Nhúng 1 dòng <script> vào file HTML bên ngoài hiện ngay bong bóng chat, nhắn và nhận tin 2 chiều mượt mà.",Demo trực tiếp tích hợp Widget vào website bán quần áo chỉ bằng 1 đoạn script kèm Site Key.
+6.10,Phúc,Nâng cấp FE Inbox,"Unified Inbox
+(Nhân viên CSKH)","frontend/src/App.jsx
+frontend/src/services/api.js
+frontend/src/services/socket.js","• Hiển thị tên Cửa hàng đang đăng nhập trên thanh Header.
+• Bổ sung khung 'Thông tin Khách & Đơn hàng từ Shop' (Mã khách CUST-xx, Mã đơn #DH-xx, Sản phẩm) ngay cạnh khung chat.
+• Giữ mượt luồng 1-click chèn & gửi AI Draft.",Nhân viên nhìn thấy ngay khách đang hỏi về đơn hàng nào của Shop mình và bấm 1-click chèn nháp AI.,Trình bày trải nghiệm Unified Inbox giúp CSKH nắm đầy đủ ngữ cảnh đơn hàng và phản hồi nhanh.
+6.11,Phúc,Nâng cấp FE Settings,Cấu hình Kênh Shop,frontend/src/SettingsPage.jsx (Tab Kênh hỗ trợ),"• Nối API thật cho phép Admin từng Shop nhập/cập nhật Telegram Bot Token, bật kết nối Webhook tự động và cấu hình Email SMTP/IMAP riêng của Shop.",Nhập Bot Token trên giao diện Settings -> lưu vào channels.config_json thành công.,Chứng minh chủ cửa hàng tự cấu hình kênh liên lạc riêng trên giao diện mà không cần sửa code.
+6.6,Đoan,"Thêm mới BE + FE
+(Đoan đứng tên)","Quản lý Cửa hàng &
+Sinh Mã nhúng","backend/src/modules/tenants/tenants.module.ts
+tenants.controller.ts, tenants.service.ts
+frontend/src/SettingsPage.jsx (Tab Tổ chức / Workspace)","• [Backend]: Viết API GET /api/tenants/me, PATCH /api/tenants/me, POST /api/tenants/me/regenerate-keys (sinh ngẫu nhiên Site Key & băm API Key).
+• [Frontend]: Hiển thị Site Key, API Key (ẩn/hiện, Copy 1-click) & tự động render đoạn mã <script data-site-key='...'>.",Bấm nút 'Tạo lại khóa' cập nhật ngay trên DB & UI; bấm Copy lấy đúng đoạn mã nhúng của Shop.,Đoan trực tiếp mở cả code NestJS Controller/Service lẫn code React Tab Workspace để bảo vệ Full-stack.
+6.7,Đoan,"Nâng cấp FE Chart
+(Đoan đứng tên)","Dashboard SLA &
+Cảm xúc theo Shop",frontend/src/DashboardCharts.jsx,"• Kết nối API thống kê theo tenant_id thay cho dữ liệu tĩnh.
+• Vẽ biểu đồ Recharts: Tỷ lệ Ticket theo kênh (Widget/Telegram/Email), phân bố cảm xúc AI (Bức xúc/Bình thường/Hài lòng), số ca URGENT & tỷ lệ đạt SLA.",Đăng nhập Shop A và Shop B thấy số liệu biểu đồ thay đổi đúng theo dữ liệu thực của từng Shop.,Đoan giải thích cách trực quan hóa dữ liệu SLA & hiệu quả phân loại khẩn cấp của AI bằng Recharts.
+6.12,Đoan,"Thêm Web Mẫu
+(Đoan đứng tên)","Website Shop A &
+Website Shop B","demo-storefront/shop-quan-ao-a.html
+demo-storefront/shop-phu-kien-b.html","• Xây dựng 2 trang giao diện bán hàng giả lập nhẹ (chạy cổng riêng localhost:5500): chọn nhanh khách hàng đang đăng nhập + mã đơn hàng áo quần, nút gửi API đồng bộ đơn (X-API-Key) và gắn mã nhúng Widget.","Mở 2 trang web bán hàng độc lập, gửi tin từ Widget và đồng bộ đơn hàng sang HelpDesk+ thành công.",Đoan trực tiếp điều khiển kịch bản đóng vai khách mua quần áo khi trình diễn Demo trước Hội đồng.
+6.13,Đoan,"Thêm Code Test
+(Đoan đứng tên)","Kiểm định Bảo mật
+RLS & Hiệu năng","backend/src/modules/tenants/tenant-isolation.spec.ts
+backend/scripts/load-test.mjs","• Viết bộ Integration Test tự động bằng Jest/Supertest: lấy JWT của Shop A cố tình gọi xem/trả lời Ticket của Shop B -> bắt buộc nhận 404/403.
+• Chạy script đo thời gian phản hồi API tạo ticket < 500ms.",Toàn bộ test suite pass 100%; có số liệu đo kiểm thực tế đưa vào Báo cáo Kiểm thử.,Đoan trình bày bằng chứng kiểm thử tự động chứng minh các cửa hàng không bao giờ lộ dữ liệu chéo.
+II. CẤU HÌNH MÔI TRƯỜNG DEMO 2 CỬA HÀNG ĐỘC LẬP (KHÔNG CẦN DỰNG WEB THƯƠNG MẠI ĐIỆN TỬ NẶNG),,,,,,,
+Cửa hàng Demo,Trang Web Giả lập,Site Key (Widget),API Key (Server Sync),Bot Telegram Riêng,Tài khoản Nhân sự trực,Dữ liệu Khách & Đơn mẫu,Kịch bản Demo chốt điểm Hội đồng
+"Shop A:
+FM Style (Thời trang)","http://localhost:5500/
+shop-quan-ao-a.html",pk_live_shop_a_...,sk_live_shop_a_...,"@FMStyleSupport_Bot
+(Token riêng Shop A)","• Admin: phú.shopa@...
+• CSKH: phúc.shopa@...
+• CSKH: đoan.shopa@...","Khách: Nguyễn Minh Anh (CUST-A01)
+Đơn: #DH-901 (Áo Blazer Đen XL - 450k)","Khách nhắn 'Giao nhầm size áo rồi, tối đi tiệc gấp đổi ngay!' -> Nhánh Message gắn URGENT đẩy lên đầu + tạo nháp xin lỗi đổi size -> CSKH bấm gửi trả về đúng Widget/Bot Shop A."
+"Shop B:
+TechGear (Phụ kiện)","http://localhost:5500/
+shop-phu-kien-b.html",pk_live_shop_b_...,sk_live_shop_b_...,"@TechGearCare_Bot
+(Token riêng Shop B)","• Admin: lộc.shopb@...
+• CSKH: agent.shopb@...","Khách: Trần Quốc Bảo (CUST-B09)
+Đơn: #TG-552 (Tai nghe Bluetooth - 790k)",Đăng nhập tài khoản Shop B: hoàn toàn không thấy bất kỳ Ticket/Khách nào của Shop A (chứng minh RLS). Nhắn vào Bot Shop B chỉ hiện bên Unified Inbox của Shop B.

@@ -1,7 +1,7 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
-    Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory,
+    Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory, Company,
 } from '../../database/entities/index.js';
 import { TicketsService } from './tickets.service.js';
 import { RoundRobinAssignmentService } from './round-robin-assignment.service.js';
@@ -22,7 +22,7 @@ import { AI_QUEUE_NAME } from '../ai/ai.constants.js';
         forwardRef(() => TelegramModule),
         forwardRef(() => EmailModule),
         TypeOrmModule.forFeature([
-            Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory,
+            Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory, Company,
         ]),
     ],
     controllers: [TicketsController],

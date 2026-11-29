@@ -1,0 +1,12 @@
+﻿BẢNG TỔNG HỢP KHỐI LƯỢNG CÔNG VIỆC & TIẾN ĐỘ 4 THÀNH VIÊN (C1SE.92 — MULTI-TENANT),,,,,,,
+"Tự động tính toán 100% bằng công thức COUNTIF, SUMIFS & SUMIF từ Sheet '2. Kế hoạch Sprint 1-7' (tự cập nhật khi đổi Trạng thái)",,,,,,,
+STT,Họ và tên thành viên,Vai trò chính & Phần đứng tên bảo vệ,Tổng số Task,"Giờ đã xong
+(S1–S5 & 6.1)","Giờ cần làm
+(Multi-Tenant S6–S7)","Tổng giờ công
+toàn đồ án","Tỷ trọng
+đóng góp (%)"
+1,Võ Ngọc Phú,"Scrum Master, Lead Backend & AI (RLS, TenantGuard, Sync API, Gemini Copilot)",,,,,
+2,Võ Thị Thu Lộc,"Developer Backend & Channels (BullMQ Nhánh Message, Multi-Bot Telegram, Email, /ws)",,,,,
+3,Võ Hồng Phúc,"Frontend Lead & UI/UX (Embeddable Web Widget, Unified Inbox Đơn hàng, Settings Kênh)",,,,,
+4,Trương Đình Thảo Đoan,"Developer & QA Chuyên trách (BE TenantsModule, FE Dashboard & Mã nhúng, 2 Web Shop mẫu, Auto-Test)",,,,,
+TỔNG TOÀN ĐỘI (4 THÀNH VIÊN),,,,,,,

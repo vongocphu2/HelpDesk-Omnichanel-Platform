@@ -15,6 +15,7 @@ import { AiModule } from './modules/ai/ai.module.js';
 import { KnowledgeBaseModule } from './modules/knowledge-base/knowledge-base.module.js';
 import { Redis } from 'ioredis';
 import {
+  Company,
   Role,
   User,
   Team,
@@ -25,7 +26,7 @@ import {
   TicketStatusHistory,
   AuditLog,
   KnowledgeBase,
-  
+  // Added Ticket entity import for HelpDesk tables (already exported via index)
 } from './database/entities/index.js';
 import { HealthModule } from './modules/health/health.module.js';
 
@@ -48,6 +49,7 @@ import { HealthModule } from './modules/health/health.module.js';
         password: configService.get<string>('database.password'),
         database: configService.get<string>('database.database'),
         entities: [
+          Company,
           Role,
           User,
           Team,
