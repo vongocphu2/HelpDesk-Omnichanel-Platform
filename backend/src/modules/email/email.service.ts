@@ -12,6 +12,24 @@ import { TicketsService } from '../tickets/tickets.service.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { EmailProcessedMessage } from './email-processed.entity.js';
+export interface EmailSmtpOverride {
+  host?: string;
+  port?: number;
+  secure?: boolean;
+  user?: string;
+  pass?: string;
+  from?: string;
+  fromName?: string;
+}
+
+export interface EmailImapOverride {
+  host?: string;
+  port?: number;
+  secure?: boolean;
+  user?: string;
+  pass?: string;
+}
+
 interface EmailSyncState {
   uidValidity: string | null;
   lastProcessedUid: number | null;
@@ -27,20 +45,25 @@ export class EmailService {
     private readonly dataSource: DataSource,
   ) {}
 
-  // Hàm 1: Lấy cấu hình IMAP từ file .env
-  getImapConfig() {
-    const port = Number(this.configService.get<string>('EMAIL_IMAP_PORT'));
+  // Hàm 1: Lấy cấu hình IMAP từ Shop hoặc file .env
+  getImapConfig(imapOverride?: EmailImapOverride) {
+    const port =
+      imapOverride?.port ??
+      Number(this.configService.get<string>('EMAIL_IMAP_PORT'));
     return {
-      host: this.configService.get<string>('EMAIL_IMAP_HOST'),
+      host:
+        imapOverride?.host ||
+        this.configService.get<string>('EMAIL_IMAP_HOST'),
       port,
-      secure: this.getImapSecure(port),
-      user: this.configService.get<string>('EMAIL_USER'),
+      secure: imapOverride?.secure ?? this.getImapSecure(port),
+      user:
+        imapOverride?.user || this.configService.get<string>('EMAIL_USER'),
     };
   }
 
-  // Hàm 2: Kiểm tra kết nối Gmail qua IMAP
-  async testImapConnection(): Promise<boolean> {
-    const client = this.createImapClient();
+  // Hàm 2: Kiểm tra kết nối Gmail qua IMAP (hỗ trợ config từng Shop)
+  async testImapConnection(imapOverride?: EmailImapOverride): Promise<boolean> {
+    const client = this.createImapClient(imapOverride);
 
     try {
       await client.connect();
@@ -458,24 +481,35 @@ private async processEmailWithTransaction(
     }
   }
   
-  // Gửi email thông qua Gmail SMTP
+  // Gửi email thông qua SMTP (ưu tiên cấu hình Shop nếu có, fallback về .env)
   async sendEmail(
     to: string,
     subject: string,
     text: string,
     html?: string,
+    smtpOverride?: EmailSmtpOverride,
   ): Promise<string> {
-    const host = this.configService.get<string>('EMAIL_SMTP_HOST');
-    const port = Number(
-      this.configService.get<string>('EMAIL_SMTP_PORT'),
-    );
+    const host =
+      smtpOverride?.host ||
+      this.configService.get<string>('EMAIL_SMTP_HOST');
+    const port =
+      smtpOverride?.port ??
+      Number(this.configService.get<string>('EMAIL_SMTP_PORT'));
     const secure =
+      smtpOverride?.secure ??
       this.configService.get<string>('EMAIL_SMTP_SECURE') === 'true';
 
-    const user = this.configService.get<string>('EMAIL_USER');
-    const pass = this.configService.get<string>('EMAIL_PASSWORD');
-    const fromName = this.configService.get<string>('EMAIL_FROM_NAME');
-    const rawFrom = this.configService.get<string>('EMAIL_FROM') || user;
+    const user =
+      smtpOverride?.user || this.configService.get<string>('EMAIL_USER');
+    const pass =
+      smtpOverride?.pass || this.configService.get<string>('EMAIL_PASSWORD');
+    const fromName =
+      smtpOverride?.fromName ||
+      this.configService.get<string>('EMAIL_FROM_NAME');
+    const rawFrom =
+      smtpOverride?.from ||
+      this.configService.get<string>('EMAIL_FROM') ||
+      user;
     const from = fromName && rawFrom ? `"${fromName}" <${rawFrom}>` : rawFrom;
 
     // Kiểm tra cấu hình SMTP
@@ -693,21 +727,24 @@ private async processEmailWithTransaction(
       : configured === 'true';
   }
 
-  // Hàm hỗ trợ: Tạo kết nối IMAP
-  private createImapClient(): ImapFlow {
+  // Hàm hỗ trợ: Tạo kết nối IMAP (ưu tiên config từng Shop, fallback về .env)
+  private createImapClient(imapOverride?: EmailImapOverride): ImapFlow {
     const host =
+      imapOverride?.host ||
       this.configService.getOrThrow<string>('EMAIL_IMAP_HOST');
 
-    const port = Number(
-      this.configService.getOrThrow<string>('EMAIL_IMAP_PORT'),
-    );
+    const port =
+      imapOverride?.port ??
+      Number(this.configService.getOrThrow<string>('EMAIL_IMAP_PORT'));
 
-    const secure = this.getImapSecure(port);
+    const secure = imapOverride?.secure ?? this.getImapSecure(port);
 
     const user =
+      imapOverride?.user ||
       this.configService.getOrThrow<string>('EMAIL_USER');
 
     const pass =
+      imapOverride?.pass ||
       this.configService.getOrThrow<string>('EMAIL_PASSWORD');
 
     return new ImapFlow({

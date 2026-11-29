@@ -6,6 +6,7 @@ import { EntityManager, Repository } from 'typeorm';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { AI_QUEUE_NAME, AI_JOB_TRIAGE } from '../ai/ai.constants.js';
+import { messageQueue } from '../message/message.queue.js';
 import {
   Ticket,
   User,
@@ -280,6 +281,15 @@ export class TicketsService {
     });
 
     const savedTicket = await ticketRepo.save(ticket);
+    // ---------------------------------------------------
+  // Đẩy job vào queue “message-branch” để worker xử lý
+    await messageQueue.add('process-message', {
+      ticketId: savedTicket.ticket_id,
+      tenantId: 'default',
+      payload: {
+        message: dto.description,
+      },
+    });
 
     // 5. Lưu tin nhắn đầu tiên
     const initialMessage = messageRepo.create({

@@ -51,7 +51,18 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
       const user = await this.authService.authenticate(token);
       // Gắn user vào socket data để dùng sau
       client.data.user = user;
-      this.logger.debug(`[WS] Connected: ${client.id} user=${user.user_id} role=${user.role}`);
+
+      // Task 6.2 — Tự động đưa staff vào phòng riêng của Shop (tenant_id)
+      const tenantId =
+        (user as typeof user & { tenant_id?: string | null }).tenant_id ?? null;
+      if (tenantId) {
+        void client.join(`tenant:${tenantId}`);
+        void client.join(`inbox:${tenantId}`);
+      }
+
+      this.logger.debug(
+        `[WS] Connected: ${client.id} user=${user.user_id} role=${user.role}${tenantId ? ` tenant=${tenantId}` : ''}`,
+      );
     } catch {
       this.logger.debug(`[WS] Client ${client.id} token không hợp lệ — ngắt kết nối`);
       client.disconnect();
@@ -84,7 +95,58 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
     this.logger.debug(`[WS] ${client.id} left ${room}`);
   }
 
+  /** Task 6.2 — Tham gia phòng riêng của Shop (tenant) */
+  @SubscribeMessage('join:tenant')
+  handleJoinTenant(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { tenant_id: string },
+  ): void {
+    if (!data?.tenant_id) return;
+    void client.join(`tenant:${data.tenant_id}`);
+    void client.join(`inbox:${data.tenant_id}`);
+    this.logger.debug(`[WS] ${client.id} joined tenant:${data.tenant_id}`);
+  }
+
+  /** Task 6.2 — Rời phòng riêng của Shop (tenant) */
+  @SubscribeMessage('leave:tenant')
+  handleLeaveTenant(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { tenant_id: string },
+  ): void {
+    if (!data?.tenant_id) return;
+    void client.leave(`tenant:${data.tenant_id}`);
+    void client.leave(`inbox:${data.tenant_id}`);
+    this.logger.debug(`[WS] ${client.id} left tenant:${data.tenant_id}`);
+  }
+
+  /** Task 6.2 — Tham gia phòng Unified Inbox (theo tenant_id nếu có) */
+  @SubscribeMessage('join:inbox')
+  handleJoinInbox(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data?: { tenant_id?: string },
+  ): void {
+    const room = data?.tenant_id ? `inbox:${data.tenant_id}` : 'inbox';
+    void client.join(room);
+    this.logger.debug(`[WS] ${client.id} joined ${room}`);
+  }
+
   // ─── Phát sóng từ service khác ───────────────────────────────────────────
+
+  private emitToTicketAndInbox(
+    event: string,
+    payload: { ticket_id: string; tenant_id?: string | null },
+  ): void {
+    this.server.to(`ticket:${payload.ticket_id}`).emit(event, payload);
+
+    // Nếu có tenant_id → chỉ phát tới phòng của Shop đó để cô lập dữ liệu Multi-Tenant
+    if (payload.tenant_id) {
+      this.server.to(`inbox:${payload.tenant_id}`).emit(event, payload);
+      return;
+    }
+
+    // Fallback cho dữ liệu cũ chưa có tenant_id
+    this.server.to('inbox').emit(event, payload);
+  }
 
   /** Phát khi có tin nhắn mới trong ticket */
   emitNewMessage(payload: {
@@ -95,12 +157,9 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
     content: string;
     created_at: Date;
     is_ai_draft: boolean;
+    tenant_id?: string | null;
   }): void {
-    this.server
-      .to(`ticket:${payload.ticket_id}`)
-      .emit('message:new', payload);
-    // Phát tới room 'inbox' cho danh sách tổng Unified Inbox
-    this.server.to('inbox').emit('message:new', payload);
+    this.emitToTicketAndInbox('message:new', payload);
   }
 
   /** Phát khi ticket được cập nhật (status, priority, assign) */
@@ -111,11 +170,9 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
     priority?: string;
     is_urgent_bumped?: boolean;
     assigned_agent_id?: string | null;
+    tenant_id?: string | null;
   }): void {
-    this.server
-      .to(`ticket:${payload.ticket_id}`)
-      .emit('ticket:updated', payload);
-    this.server.to('inbox').emit('ticket:updated', payload);
+    this.emitToTicketAndInbox('ticket:updated', payload);
   }
 
   /** Phát khi AI Triage hoàn tất */
@@ -125,10 +182,8 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
     sentiment_label: string | null;
     urgency_score: number | null;
     is_urgent_bumped: boolean;
+    tenant_id?: string | null;
   }): void {
-    this.server
-      .to(`ticket:${payload.ticket_id}`)
-      .emit('triage:completed', payload);
-    this.server.to('inbox').emit('triage:completed', payload);
+    this.emitToTicketAndInbox('triage:completed', payload);
   }
 }

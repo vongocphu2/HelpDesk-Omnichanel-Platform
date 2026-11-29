@@ -178,4 +178,67 @@ describe('OutboundDispatcherService.sendReply', () => {
     );
   });
 
+  it('Task 6.8 - gửi Telegram bằng bot_token riêng trong channel.config_json', async () => {
+    const { service, ticket, telegramService, gateway } = setup('telegram');
+    ticket.channel = {
+      channel_type: 'telegram',
+      config_json: JSON.stringify({
+        tenant_id: 'shop-1',
+        telegram_bot_token: 'custom-shop-1-token',
+      }),
+    } as never;
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: 'Chào từ Shop 1' },
+    );
+
+    expect(result.delivered).toBe(true);
+    expect(telegramService.sendTelegramMessage).toHaveBeenCalledWith(
+      'custom-shop-1-token',
+      123456789,
+      '[TK-0002] Chào từ Shop 1',
+    );
+    expect(gateway.emitNewMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ tenant_id: 'shop-1' }),
+    );
+  });
+
+  it('Task 6.8 - gửi Email bằng cấu hình SMTP riêng trong channel.config_json', async () => {
+    const { service, ticket, emailService } = setup('email');
+    ticket.channel = {
+      channel_type: 'email',
+      config_json: JSON.stringify({
+        tenant_id: 'shop-2',
+        smtp_host: 'smtp.shop2.com',
+        smtp_port: 465,
+        smtp_secure: true,
+        smtp_user: 'support@shop2.com',
+        smtp_pass: 'secret',
+      }),
+    } as never;
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: 'Phản hồi từ Shop 2' },
+    );
+
+    expect(result.delivered).toBe(true);
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'khach@example.com',
+      'Re: [TK-0002] Hỗ trợ kỹ thuật',
+      'Phản hồi từ Shop 2',
+      undefined,
+      expect.objectContaining({
+        host: 'smtp.shop2.com',
+        port: 465,
+        secure: true,
+        user: 'support@shop2.com',
+        pass: 'secret',
+      }),
+    );
+  });
+
 });

@@ -3,7 +3,6 @@ import { BullModule } from '@nestjs/bullmq';
 import { Worker, type Job } from 'bullmq';
 import { MessageService } from './message.service.js';
 import { processMessageJob } from './process-message.js';
-
 @Module({
   imports: [
     BullModule.registerQueue({

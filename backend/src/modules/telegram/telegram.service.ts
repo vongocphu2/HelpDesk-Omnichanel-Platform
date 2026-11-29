@@ -12,7 +12,7 @@ import { Role, User } from '../../database/entities/index.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { TelegramProcessedUpdate } from './telegram-processed-update.entity.js';
 
-interface TelegramUpdate {
+export interface TelegramUpdate {
   update_id: number;
   message?: {
     message_id: number;
@@ -28,6 +28,12 @@ interface TelegramUpdate {
       username?: string;
     };
   };
+}
+
+export interface TelegramUpdateContext {
+  botToken?: string;
+  tenantId?: string;
+  channelId?: string;
 }
 
 @Injectable()
@@ -181,7 +187,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async handleUpdate(update: TelegramUpdate): Promise<void> {
+  async handleUpdate(
+    update: TelegramUpdate,
+    context?: TelegramUpdateContext,
+  ): Promise<void> {
     const message = update.message;
 
     if (!message?.text) {
@@ -192,13 +201,15 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(
       `Telegram update_id=${update.update_id}, ` +
         `message_id=${message.message_id}, ` +
-        `chat_id=${message.chat.id}`,
+        `chat_id=${message.chat.id}` +
+        (context?.channelId ? `, channel_id=${context.channelId}` : ''),
     );
-    await this.createTicketFromTelegram(update);
+    await this.createTicketFromTelegram(update, context);
   }
 
   private async createTicketFromTelegram(
     update: TelegramUpdate,
+    context?: TelegramUpdateContext,
   ): Promise<void> {
     const message = update.message;
 
@@ -208,7 +219,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     // Phản hồi chào mừng khi người dùng gửi lệnh /start
     if (text.startsWith('/start')) {
-      const token = this.configService.get<string>('TELEGRAM_BOT_TOKEN');
+      const token =
+        context?.botToken?.trim() ||
+        this.configService.get<string>('TELEGRAM_BOT_TOKEN');
       if (token && message.chat.id) {
         void this.sendTelegramMessage(
           token,
@@ -382,7 +395,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       );
 
       // Phản hồi xác nhận tự động tới khách hàng trên Telegram
-      const botToken = this.configService.get<string>('TELEGRAM_BOT_TOKEN');
+      const botToken =
+        context?.botToken?.trim() ||
+        this.configService.get<string>('TELEGRAM_BOT_TOKEN');
       if (botToken && message.chat.id) {
         void this.sendTelegramMessage(
           botToken,

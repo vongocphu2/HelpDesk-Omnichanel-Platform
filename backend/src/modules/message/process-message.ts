@@ -1,18 +1,10 @@
 // src/modules/message/process-message.ts
+import type { Job } from 'bullmq';
 import { SentimentService } from '../ai/sentiment.service.js';
 import { TicketService } from '../tickets/ticket.service.js';
 import { AiDraftService } from '../ai/draft.service.js';
 
-export interface MessageJobData {
-  ticketId: number | string;
-  tenantId: string;
-  payload: {
-    message: string;
-    [key: string]: any;
-  };
-}
-
-export async function processMessageJob(jobData: MessageJobData) {
+export async function processMessageJob(jobData: any) {
   const { ticketId, tenantId, payload } = jobData;
 
   // 1️⃣ Phân tích cảm xúc & độ khẩn cấp

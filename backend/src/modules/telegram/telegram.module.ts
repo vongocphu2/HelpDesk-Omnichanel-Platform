@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config';
 
 import { TicketsModule } from '../tickets/tickets.module.js';
 import { TelegramController } from './telegram.controller.js';
+import { TelegramWebhookController } from './telegram-webhook.controller.js';
 import { TelegramService } from './telegram.service.js';
 
 @Module({
@@ -10,7 +11,7 @@ import { TelegramService } from './telegram.service.js';
     ConfigModule,
     forwardRef(() => TicketsModule),
   ],
-  controllers: [TelegramController],
+  controllers: [TelegramController, TelegramWebhookController],
   providers: [TelegramService],
   exports: [TelegramService],
 })

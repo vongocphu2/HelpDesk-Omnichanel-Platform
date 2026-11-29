@@ -13,6 +13,8 @@ import { TelegramProcessedUpdate } from './modules/telegram/telegram-processed-u
 import { AuthModule } from './modules/auth/auth.module.js';
 import { AiModule } from './modules/ai/ai.module.js';
 import { KnowledgeBaseModule } from './modules/knowledge-base/knowledge-base.module.js';
+import { TenantsModule } from './modules/tenants/tenants.module.js';
+import { ChannelConfigModule } from './modules/channel-config/channel-config.module.js';
 import { Redis } from 'ioredis';
 import {
   Company,
@@ -26,6 +28,8 @@ import {
   TicketStatusHistory,
   AuditLog,
   KnowledgeBase,
+  Tenant,
+  ChannelConfig,
   // Added Ticket entity import for HelpDesk tables (already exported via index)
 } from './database/entities/index.js';
 import { HealthModule } from './modules/health/health.module.js';
@@ -62,6 +66,8 @@ import { HealthModule } from './modules/health/health.module.js';
           EmailProcessedMessage,
           TelegramProcessedUpdate,
           KnowledgeBase,
+          Tenant,
+          ChannelConfig,
         ],
         synchronize: configService.get<boolean>('database.synchronize', true),
         logging: configService.get<boolean>('database.logging', false),
@@ -90,6 +96,8 @@ import { HealthModule } from './modules/health/health.module.js';
     AiModule,
     AuthModule,
     KnowledgeBaseModule,
+    TenantsModule,
+    ChannelConfigModule,
   ],
 })
 export class AppModule { }

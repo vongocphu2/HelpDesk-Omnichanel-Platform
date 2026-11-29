@@ -53,9 +53,17 @@ export class RoundRobinAssignmentService {
         throw new ConflictException('Ticket đã được phân công');
       }
 
-      const scopeKey = initialTicket.team_id
-        ? `team:${initialTicket.team_id}`
-        : 'global';
+      const initialTenantId =
+        (initialTicket as Ticket & { tenant_id?: string | null }).tenant_id ??
+        null;
+
+      const scopeKey = initialTenantId
+        ? initialTicket.team_id
+          ? `tenant:${initialTenantId}:team:${initialTicket.team_id}`
+          : `tenant:${initialTenantId}`
+        : initialTicket.team_id
+          ? `team:${initialTicket.team_id}`
+          : 'global';
 
       // 2. Tạo trạng thái Round-robin nếu chưa có.
       await manager.query(
@@ -106,8 +114,17 @@ export class RoundRobinAssignmentService {
         throw new ConflictException('Ticket đã được phân công');
       }
 
-      // Team thay đổi sau khi xác định scope:
-      // dừng lại để tránh phân công sai Team.
+      const ticketTenantId =
+        (ticket as Ticket & { tenant_id?: string | null }).tenant_id ?? null;
+
+      // Tenant hoặc Team thay đổi sau khi xác định scope:
+      // dừng lại để tránh phân công sai Shop/Team.
+      if (ticketTenantId !== initialTenantId) {
+        throw new ConflictException(
+          'Shop (tenant) của Ticket đã thay đổi, vui lòng thử lại',
+        );
+      }
+
       if (ticket.team_id !== initialTicket.team_id) {
         throw new ConflictException(
           'Team của Ticket đã thay đổi, vui lòng thử lại',
@@ -124,6 +141,12 @@ export class RoundRobinAssignmentService {
         .andWhere('LOWER(agent.status) = :status', {
           status: 'active',
         });
+
+      if (ticketTenantId) {
+        query.andWhere('agent.tenant_id = :tenantId', {
+          tenantId: ticketTenantId,
+        });
+      }
 
       if (ticket.team_id) {
         query.andWhere('agent.team_id = :teamId', {

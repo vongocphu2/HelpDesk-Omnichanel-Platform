@@ -125,4 +125,39 @@ describe('TicketsGateway', () => {
     expect(leaveMock).toHaveBeenCalledWith('ticket:ticket-uuid-004');
   });
 
+  it(' tách phòng theo tenant_id, không phát tràn sang inbox chung', () => {
+    const { gateway, toMock, emitMock } = setup();
+
+    gateway.emitTicketUpdated({
+      ticket_id: 'ticket-uuid-005',
+      ticket_code: 'TK-0005',
+      status: 'open',
+      tenant_id: 'shop-a',
+    });
+
+    expect(toMock).toHaveBeenCalledWith('ticket:ticket-uuid-005');
+    expect(toMock).toHaveBeenCalledWith('inbox:shop-a');
+    expect(toMock).not.toHaveBeenCalledWith('inbox');
+    expect(emitMock).toHaveBeenCalledWith(
+      'ticket:updated',
+      expect.objectContaining({ tenant_id: 'shop-a' }),
+    );
+  });
+
+  it(' tách phòng theo tenant_id, không phát tràn sang inbox chung', () => {
+    const { gateway } = setup();
+
+    const joinMock = vi.fn();
+    const leaveMock = vi.fn();
+    const client = { id: 'socket-002', join: joinMock, leave: leaveMock } as never;
+
+    gateway.handleJoinTenant(client, { tenant_id: 'shop-b' });
+    expect(joinMock).toHaveBeenCalledWith('tenant:shop-b');
+    expect(joinMock).toHaveBeenCalledWith('inbox:shop-b');
+
+    gateway.handleLeaveTenant(client, { tenant_id: 'shop-b' });
+    expect(leaveMock).toHaveBeenCalledWith('tenant:shop-b');
+    expect(leaveMock).toHaveBeenCalledWith('inbox:shop-b');
+  });
+
 });

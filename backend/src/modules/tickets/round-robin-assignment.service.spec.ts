@@ -18,6 +18,7 @@ function setup(options: {
   ticketExists?: boolean;
   assignedAgentId?: string | null;
   teamId?: string | null;
+  tenantId?: string | null;
   agents?: typeof AGENTS;
 } = {}) {
   const ticket = {
@@ -25,6 +26,7 @@ function setup(options: {
     ticket_code: 'TK-1001',
     assigned_agent_id: options.assignedAgentId ?? null,
     team_id: options.teamId ?? null,
+    tenant_id: options.tenantId ?? null,
   };
 
   let lastAgentId: string | null = null;
@@ -200,6 +202,41 @@ describe('RoundRobinAssignmentService - Task 4.4', () => {
     expect(agentQuery.andWhere).toHaveBeenCalledWith(
       'LOWER(agent.status) = :status',
       { status: 'active' },
+    );
+  });
+
+  it(' tách scopeKey và lọc Agent theo tenant_id của Shop', async () => {
+    const tenantId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const { service, ticket, agentQuery, manager } = setup({
+      tenantId,
+    });
+
+    await service.assignNextAgent(ticket.ticket_id);
+
+    expect(agentQuery.andWhere).toHaveBeenCalledWith(
+      'agent.tenant_id = :tenantId',
+      { tenantId },
+    );
+
+    expect(manager.query).toHaveBeenCalledWith(
+      expect.stringContaining('FOR UPDATE'),
+      [`tenant:${tenantId}`],
+    );
+  });
+
+  it(' kết hợp scopeKey tenant_id + team_id khi có cả hai', async () => {
+    const tenantId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const teamId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const { service, ticket, manager } = setup({
+      tenantId,
+      teamId,
+    });
+
+    await service.assignNextAgent(ticket.ticket_id);
+
+    expect(manager.query).toHaveBeenCalledWith(
+      expect.stringContaining('FOR UPDATE'),
+      [`tenant:${tenantId}:team:${teamId}`],
     );
   });
 });
