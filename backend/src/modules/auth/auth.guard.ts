@@ -12,6 +12,7 @@ import type { AuthUser } from './auth.service.js';
 
 export interface AuthenticatedRequest extends Request {
     user: AuthUser;
+    tenantId?: string;
 }
 
 @Injectable()
@@ -33,6 +34,7 @@ export class AuthGuard implements CanActivate {
         }
 
         request.user = await this.authService.authenticate(match[1]);
+        request.tenantId = request.user.tenant_id;
 
         return true;
     }

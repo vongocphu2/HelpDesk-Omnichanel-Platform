@@ -4,15 +4,20 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { compare } from 'bcryptjs';
 import { SignJWT, jwtVerify } from 'jose';
+import { Tenant } from '../../database/entities/tenant.entity.js';
 import { User } from '../../database/entities/user.entity.js';
+import { withTenant } from '../../database/with-tenant.js';
 import { LoginDto } from './dto/login.dto.js';
 
 const STAFF_ROLES = ['admin', 'manager', 'agent'];
 const JWT_ISSUER = 'helpdesk-api';
 const JWT_AUDIENCE = 'helpdesk-staff';
+const DEFAULT_SHOP_SLUG = 'shop-a';
+const UUID_PATTERN =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 // Existing databases may store role names in uppercase; RBAC uses lowercase.
 function normalizeRole(roleName: string | undefined): string {
@@ -21,6 +26,7 @@ function normalizeRole(roleName: string | undefined): string {
 
 export interface AuthUser {
     user_id: string;
+    tenant_id: string;
     full_name: string;
     email: string | null;
     role: string;
@@ -32,8 +38,9 @@ export class AuthService {
     private readonly lifetimeSeconds: number;
 
     constructor(
-        @InjectRepository(User)
-        private readonly users: Repository<User>,
+        private readonly dataSource: DataSource,
+        @InjectRepository(Tenant)
+        private readonly tenants: Repository<Tenant>,
         config: ConfigService,
     ) {
         const secret = config.get<string>('jwt.secret') ?? '';
@@ -75,6 +82,7 @@ export class AuthService {
     private toAuthUser(user: User): AuthUser {
         return {
             user_id: user.user_id,
+            tenant_id: user.tenant_id,
             full_name: user.full_name,
             email: user.email,
             role: normalizeRole(user.role?.role_name),
@@ -88,12 +96,33 @@ export class AuthService {
             );
         }
 
-        const user = await this.users
-            .createQueryBuilder('user')
-            .addSelect('user.password_hash')
-            .leftJoinAndSelect('user.role', 'role')
-            .where('user.email = :email', { email: dto.email })
-            .getOne();
+        const shopSlug = dto.shop_slug?.trim().toLowerCase() || DEFAULT_SHOP_SLUG;
+        const tenant = await this.tenants.findOne({
+            where: { slug: shopSlug, status: 'active' },
+            select: { tenant_id: true },
+        });
+
+        if (!tenant) {
+            throw new UnauthorizedException(
+                'Email hoặc mật khẩu không đúng',
+            );
+        }
+
+        const user = await withTenant(
+            this.dataSource,
+            tenant.tenant_id,
+            async (manager) =>
+                manager
+                    .getRepository(User)
+                    .createQueryBuilder('user')
+                    .addSelect('user.password_hash')
+                    .leftJoinAndSelect('user.role', 'role')
+                    .where('user.email = :email', { email: dto.email })
+                    .andWhere('user.tenant_id = :tenantId', {
+                        tenantId: tenant.tenant_id,
+                    })
+                    .getOne(),
+        );
 
         const passwordMatches = user?.password_hash
             ? await compare(dto.password, user.password_hash)
@@ -112,7 +141,7 @@ export class AuthService {
 
         const now = Math.floor(Date.now() / 1000);
 
-        const accessToken = await new SignJWT({})
+        const accessToken = await new SignJWT({ tenant_id: user.tenant_id })
             .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
             .setSubject(user.user_id)
             .setIssuer(JWT_ISSUER)
@@ -131,6 +160,7 @@ export class AuthService {
 
     async authenticate(token: string): Promise<AuthUser> {
         let userId: string;
+        let tenantId: string;
 
         try {
             const { payload } = await jwtVerify(token, this.key, {
@@ -142,24 +172,41 @@ export class AuthService {
 
             if (
                 typeof payload.sub !== 'string' ||
-                !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-                    payload.sub,
-                )
+                !UUID_PATTERN.test(payload.sub) ||
+                typeof payload.tenant_id !== 'string' ||
+                !UUID_PATTERN.test(payload.tenant_id)
             ) {
-                throw new Error('Invalid token subject');
+                throw new Error('Invalid token subject or tenant_id');
             }
 
             userId = payload.sub;
+            tenantId = payload.tenant_id;
         } catch {
             throw new UnauthorizedException(
                 'Token không hợp lệ hoặc đã hết hạn',
             );
         }
 
-        const user = await this.users.findOne({
-            where: { user_id: userId },
-            relations: { role: true },
+        const tenant = await this.tenants.findOne({
+            where: { tenant_id: tenantId, status: 'active' },
+            select: { tenant_id: true },
         });
+
+        if (!tenant) {
+            throw new UnauthorizedException(
+                'Tài khoản không còn quyền truy cập',
+            );
+        }
+
+        const user = await withTenant(
+            this.dataSource,
+            tenantId,
+            async (manager) =>
+                manager.getRepository(User).findOne({
+                    where: { user_id: userId, tenant_id: tenantId },
+                    relations: { role: true },
+                }),
+        );
 
         if (
             !user ||

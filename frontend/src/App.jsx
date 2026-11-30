@@ -4425,6 +4425,7 @@ function AuthPage({ mode, onLogin }) {
 
     try {
       const response = await api.post("/auth/login", {
+        shop_slug: String(formData.get("shop_slug")).trim().toLowerCase(),
         email: email.trim(),
         password,
       });
@@ -4529,6 +4530,15 @@ function AuthPage({ mode, onLogin }) {
           )}
 
           <form className="auth-form" onSubmit={handleSubmit}>
+            {!isRegister && (
+              <label className="auth-field" htmlFor="authShop">
+                <span>Mã cửa hàng</span>
+                <span className="auth-input-wrap">
+                  <input id="authShop" name="shop_slug" defaultValue="shop-a"
+                    maxLength={80} autoCapitalize="none" required />
+                </span>
+              </label>
+            )}
             {isRegister && (
               <label className="auth-field" htmlFor="fullName">
                 <span>Họ và tên</span>

@@ -87,8 +87,8 @@ export class TicketsController {
         status: HttpStatus.OK,
         description: 'Lấy danh sách vé thành công.',
     })
-    async findAll(@Query() query: QueryTicketDto) {
-        const result = await this.ticketsService.findAll(query);
+    async findAll(@Query() query: QueryTicketDto, @Req() request: AuthenticatedRequest) {
+        const result = await this.ticketsService.findAll(query, request.user.tenant_id);
         return {
             statusCode: HttpStatus.OK,
             message: 'Lấy danh sách vé hỗ trợ thành công',
@@ -160,11 +160,11 @@ export class TicketsController {
     @UseGuards(AuthGuard, RolesGuard)
     @Roles('admin', 'manager')
     @ApiOperation({ summary: 'Lấy danh sách Agent đang hoạt động' })
-    async getActiveAgents() {
+    async getActiveAgents(@Req() request: AuthenticatedRequest) {
         return {
             statusCode: HttpStatus.OK,
             message: 'Lấy danh sách Agent thành công',
-            data: await this.ticketsService.getActiveAgents(),
+            data: await this.ticketsService.getActiveAgents(request.user.tenant_id),
         };
     }
 
@@ -184,11 +184,13 @@ export class TicketsController {
     })
     async getConversation(
         @Param('id') id: string,
+        @Req() request: AuthenticatedRequest,
         @Query(new ValidationPipe({ whitelist: true, transform: true }))
         query: ConversationQueryDto,
     ) {
         const conversation = await this.ticketsService.getConversation(
             id,
+            request.user.tenant_id,
             query.page,
             query.limit,
         );
@@ -333,8 +335,8 @@ export class TicketsController {
         status: HttpStatus.NOT_FOUND,
         description: 'Không tìm thấy vé hỗ trợ tương ứng.',
     })
-    async findById(@Param('id') id: string) {
-        const ticket = await this.ticketsService.findById(id);
+    async findById(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+        const ticket = await this.ticketsService.findInboxTicket(id, request.user.tenant_id);
         return {
             statusCode: HttpStatus.OK,
             message: 'Lấy chi tiết vé thành công',

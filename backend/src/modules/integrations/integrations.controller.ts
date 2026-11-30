@@ -1,0 +1,55 @@
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Put, Post, Req, UseGuards } from '@nestjs/common';
+import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
+import { AuthGuard, type AuthenticatedRequest } from '../auth/auth.guard.js';
+import { RolesGuard } from '../auth/roles.guard.js';
+import { Roles } from '../auth/roles.decorator.js';
+import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
+import { TenantAccess } from '../auth/tenant-access.decorator.js';
+import { TenantGuard, type TenantRequest } from '../auth/tenant.guard.js';
+import { SyncOrderDto } from './dto/sync-order.dto.js';
+import { IntegrationsService } from './integrations.service.js';
+
+class LinkOrderDto {
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  external_order_id!: string;
+}
+
+@ApiTags('Integrations')
+@Controller('integrations')
+export class IntegrationsController {
+  constructor(private readonly integrations: IntegrationsService) {}
+
+  @Get('widget/bootstrap')
+  @TenantAccess('site-key')
+  @UseGuards(TenantGuard)
+  @ApiHeader({ name: 'X-Site-Key', required: true })
+  widgetBootstrap(@Req() req: TenantRequest) {
+    return { tenant_id: req.tenantId };
+  }
+
+  @Put('tickets/:ticketId/order')
+  @UseGuards(AuthGuard, RolesGuard)
+  @Roles('agent', 'admin', 'manager')
+  linkOrder(
+    @Req() req: AuthenticatedRequest,
+    @Param('ticketId', ParseUUIDPipe) ticketId: string,
+    @Body() dto: LinkOrderDto,
+  ) {
+    return this.integrations.linkOrder(req.user.tenant_id, ticketId, dto.external_order_id);
+  }
+
+  @Post('sync')
+  @HttpCode(200)
+  @TenantAccess('api-key')
+  @UseGuards(TenantGuard)
+  @ApiHeader({ name: 'X-API-Key', required: true, description: 'API Key bí mật của cửa hàng' })
+  @ApiOperation({ summary: 'Đồng bộ thông tin đơn hàng từ hệ thống cửa hàng' })
+  @ApiResponse({ status: 200, description: 'Đồng bộ đơn hàng thành công.' })
+  @ApiResponse({ status: 401, description: 'Thiếu hoặc sai X-API-Key.' })
+  @ApiResponse({ status: 409, description: 'Trùng mã đơn hàng nhưng khác khách sở hữu.' })
+  sync(@Req() req: TenantRequest, @Body() dto: SyncOrderDto) {
+    return this.integrations.sync(req.tenantId, dto);
+  }
+}

@@ -2,6 +2,7 @@
 import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
+import { withTenant } from '../../database/with-tenant.js';
 
 import {
   Ticket,
@@ -411,17 +412,34 @@ export class TicketsService {
     manager: EntityManager,
   ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
     const ticketRepo = manager.getRepository(Ticket);
-    const activeTicket = await ticketRepo
-      .createQueryBuilder('ticket')
-      .innerJoin('ticket.channel', 'channel')
-      .setLock('pessimistic_write')
-      .where('ticket.customer_id = :customerId', { customerId })
-      .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
-      .andWhere('ticket.status NOT IN (:...closedStatuses)', {
-        closedStatuses: ['resolved', 'closed'],
-      })
-      .orderBy('ticket.created_at', 'DESC')
-      .getOne();
+    const codeMatch = /\[\s*(TK-\d{4,})\s*\]|\b(TK-\d{4,})\b/i.exec(content);
+    const explicitCode = (codeMatch?.[1] || codeMatch?.[2] || '').toUpperCase();
+
+    let activeTicket: Ticket | null = null;
+    if (explicitCode) {
+      activeTicket = await ticketRepo
+        .createQueryBuilder('ticket')
+        .innerJoin('ticket.channel', 'channel')
+        .setLock('pessimistic_write')
+        .where('ticket.customer_id = :customerId', { customerId })
+        .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
+        .andWhere('ticket.ticket_code = :code', { code: explicitCode })
+        .getOne();
+    } else {
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      activeTicket = await ticketRepo
+        .createQueryBuilder('ticket')
+        .innerJoin('ticket.channel', 'channel')
+        .setLock('pessimistic_write')
+        .where('ticket.customer_id = :customerId', { customerId })
+        .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
+        .andWhere('ticket.status IN (:...ongoingStatuses)', {
+          ongoingStatuses: ['open', 'pending'],
+        })
+        .andWhere('ticket.created_at >= :since', { since: twoHoursAgo })
+        .orderBy('ticket.created_at', 'DESC')
+        .getOne();
+    }
 
     if (!activeTicket) return null;
 
@@ -502,7 +520,13 @@ export class TicketsService {
   /**
    * TASK 2.2 - Danh sách Ticket có lọc và phân trang.
    */
-  async findAll(query: QueryTicketDto): Promise<{
+  findAll(query: QueryTicketDto, tenantId: string) {
+    return withTenant(this.ticketRepo.manager.dataSource, tenantId, (manager) =>
+      this.listTickets(query, manager.getRepository(Ticket), tenantId),
+    );
+  }
+
+  private async listTickets(query: QueryTicketDto, repository: Repository<Ticket>, tenantId: string): Promise<{
     total: number;
     page: number;
     limit: number;
@@ -521,7 +545,7 @@ export class TicketsService {
 
     const skip = (page - 1) * limit;
 
-    const qb = this.ticketRepo
+    const qb = repository
       .createQueryBuilder('ticket')
       .leftJoinAndSelect('ticket.customer', 'customer')
       .leftJoinAndSelect(
@@ -529,7 +553,8 @@ export class TicketsService {
         'assigned_agent',
       )
       .leftJoinAndSelect('ticket.channel', 'channel')
-      .leftJoinAndSelect('ticket.messages', 'messages');
+      .leftJoinAndSelect('ticket.messages', 'messages')
+      .where('ticket.tenant_id = :tenantId', { tenantId });
 
     if (query.status) {
       qb.andWhere('ticket.status = :status', {
@@ -693,6 +718,7 @@ export class TicketsService {
   async findById(
     identifier: string,
     manager?: EntityManager,
+    tenantId?: string,
   ): Promise<Ticket> {
     const ticketRepo = manager
       ? manager.getRepository(Ticket)
@@ -734,6 +760,7 @@ export class TicketsService {
       });
     }
 
+    if (tenantId) qb.andWhere('ticket.tenant_id = :tenantId', { tenantId });
     qb.orderBy('messages.created_at', 'ASC');
 
     const ticket = await qb.getOne();
@@ -746,13 +773,21 @@ export class TicketsService {
 
     return ticket;
   }
-  async getActiveAgents() {
-    const agents = await this.userRepo.createQueryBuilder('agent')
+  findInboxTicket(identifier: string, tenantId: string) {
+    return withTenant(this.ticketRepo.manager.dataSource, tenantId, (manager) =>
+      this.findById(identifier, manager, tenantId),
+    );
+  }
+
+  async getActiveAgents(tenantId: string) {
+    const agents = await withTenant(this.ticketRepo.manager.dataSource, tenantId, (manager) =>
+      manager.getRepository(User).createQueryBuilder('agent')
       .innerJoin('agent.role', 'role')
       .where('LOWER(role.role_name) = :role', { role: 'agent' })
+      .andWhere('agent.tenant_id = :tenantId', { tenantId })
       .andWhere('LOWER(agent.status) = :status', { status: 'active' })
       .orderBy('agent.full_name', 'ASC')
-      .getMany();
+      .getMany());
     return agents.map(({ user_id, full_name, email, team_id }) => ({
       user_id, full_name, email, team_id,
     }));
@@ -827,10 +862,11 @@ export class TicketsService {
    */
   async getConversation(
     identifier: string,
+    tenantId: string,
     page = 1,
     limit = 20,
   ) {
-    const ticket = await this.findById(identifier);
+    const ticket = await this.findInboxTicket(identifier, tenantId);
 
     const allMessages = [...(ticket.messages ?? [])].sort(
       (a, b) =>

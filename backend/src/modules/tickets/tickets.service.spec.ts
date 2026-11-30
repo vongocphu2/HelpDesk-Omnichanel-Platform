@@ -49,8 +49,26 @@ function setup(found = true) {
 
     vi.spyOn(service, 'findById').mockResolvedValue(ticket as Ticket);
 
-    return { service, ticket, tickets, history, transaction, gateway };
+    return { service, repository, ticket, tickets, history, transaction, gateway };
 }
+
+it('reads Inbox details and conversations using the authenticated tenant transaction', async () => {
+    const { service, repository } = setup();
+    const manager = { query: vi.fn().mockResolvedValue([]) };
+    const transaction = vi.fn((work) => work(manager));
+    Object.assign(repository.manager, { dataSource: { transaction } });
+    const lookup = vi.spyOn(service, 'findById').mockRejectedValue(new NotFoundException());
+    for (const read of [
+        () => service.findInboxTicket('TK-1001', 'shop-a'),
+        () => service.getConversation('TK-1001', 'shop-a'),
+    ]) {
+        await expect(read()).rejects.toBeInstanceOf(NotFoundException);
+        expect(manager.query).toHaveBeenCalledWith(
+            "SELECT set_config('app.current_tenant_id', $1, true)", ['shop-a'],
+        );
+        expect(lookup).toHaveBeenLastCalledWith('TK-1001', manager, 'shop-a');
+    }
+});
 
 describe('TicketsService.update', () => {
     it('publishes only after commit and never on rollback', async () => {
