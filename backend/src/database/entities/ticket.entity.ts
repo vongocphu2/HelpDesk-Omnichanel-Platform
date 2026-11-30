@@ -9,6 +9,12 @@ import { TicketStatusHistory } from './ticket-status-history.entity.js';
 
 @Entity('tickets')
 export class Ticket {
+    @Column({ type: 'uuid' })
+    tenant_id!: string;
+
+    @Column({ type: 'jsonb', nullable: true })
+    order_metadata!: Record<string, unknown> | null;
+
     @PrimaryGeneratedColumn('uuid')
     ticket_id: string;
 

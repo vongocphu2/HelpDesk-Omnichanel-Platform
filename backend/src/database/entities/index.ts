@@ -8,3 +8,4 @@ export * from './ticket-message.entity.js';
 export * from './ticket-status-history.entity.js';
 export * from './audit-log.entity.js';
 export * from './knowledge-base.entity.js';
+export * from './tenant.entity.js';

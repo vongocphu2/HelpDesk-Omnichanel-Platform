@@ -13,6 +13,7 @@ import { AddTelegramIdentity1793462400000 } from './migrations/1793462400000-Add
 import { AddRoundRobinState1794700800000 } from './migrations/1794700800000-AddRoundRobinState.js';
 import { AddAutoPilot1795737600000 } from './migrations/1795737600000-AddAutoPilot.js';
 import { AddTicketTriage1793836800000 } from './migrations/1793836800000-AddTicketTriage.js';
+import { AddMultiTenantRls1796000000000 } from './migrations/1796000000000-AddMultiTenantRls.js';
 
 await ConfigModule.forRoot({
     envFilePath: ['.env', '../.env'],
@@ -43,5 +44,11 @@ export default new DataSource({
     migrationsTableName: 'typeorm_migrations',
     migrationsTransactionMode: 'all',
 
-    migrations: [AddTelegramIdentity1793462400000, AddTicketTriage1793836800000, AddRoundRobinState1794700800000, AddAutoPilot1795737600000],
+    migrations: [
+      AddTelegramIdentity1793462400000,
+      AddTicketTriage1793836800000,
+      AddRoundRobinState1794700800000,
+      AddAutoPilot1795737600000,
+      AddMultiTenantRls1796000000000,
+    ],
 });

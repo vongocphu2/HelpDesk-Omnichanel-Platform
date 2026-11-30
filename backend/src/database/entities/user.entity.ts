@@ -9,6 +9,12 @@ import { AuditLog } from './audit-log.entity.js';
 
 @Entity('users')
 export class User {
+    @Column({ type: 'uuid' })
+    tenant_id!: string;
+
+    @Column({ type: 'varchar', length: 150, nullable: true })
+    external_customer_id!: string | null;
+
     @PrimaryGeneratedColumn('uuid')
     user_id: string;
 

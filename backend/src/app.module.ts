@@ -24,7 +24,8 @@ import {
   TicketStatusHistory,
   AuditLog,
   KnowledgeBase,
-  
+  Tenant,
+
 } from './database/entities/index.js';
 import { HealthModule } from './modules/health/health.module.js';
 
@@ -59,6 +60,7 @@ import { HealthModule } from './modules/health/health.module.js';
           EmailProcessedMessage,
           TelegramProcessedUpdate,
           KnowledgeBase,
+          Tenant,
         ],
         synchronize: configService.get<boolean>('database.synchronize', true),
         logging: configService.get<boolean>('database.logging', false),
@@ -67,17 +69,17 @@ import { HealthModule } from './modules/health/health.module.js';
 
     HealthModule,
     // Task 6.1: BullMQ kết nối Redis cho Message Queue
-  BullModule.forRootAsync({
-    imports: [ConfigModule],
-    useFactory: (configService: ConfigService) => ({
-      connection: {
-        host: configService.get<string>('redis.host', 'localhost'),
-        port: configService.get<number>('redis.port', 6379),
-        password: configService.get<string>('redis.password') || undefined,
-      },
+    BullModule.forRootAsync({
+      imports: [ConfigModule],
+      useFactory: (configService: ConfigService) => ({
+        connection: {
+          host: configService.get<string>('redis.host', 'localhost'),
+          port: configService.get<number>('redis.port', 6379),
+          password: configService.get<string>('redis.password') || undefined,
+        },
+      }),
+      inject: [ConfigService],
     }),
-    inject: [ConfigService],
-  }),
     ScheduleModule.forRoot(),
     EmailModule,
     TicketsModule,

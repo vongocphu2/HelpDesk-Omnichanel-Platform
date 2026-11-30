@@ -8,6 +8,9 @@ import {
 
 @Entity('knowledge_base')
 export class KnowledgeBase {
+  @Column({ type: 'uuid' })
+  tenant_id!: string;
+
   @PrimaryGeneratedColumn('uuid')
   kb_id: string;
 
