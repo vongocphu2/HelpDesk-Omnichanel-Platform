@@ -339,14 +339,17 @@ export class TicketsService {
     // 7. Đọc lại Ticket bằng Repository cùng transaction
     const finalTicket = await this.findById(savedTicket.ticket_id, manager);
 
-    // 8. Task 6.2: Đẩy ticket vào BullMQ Queue để AI xử lý bất đồng bộ
+    // 8. Task 6.1 & 6.2: Đẩy ticket vào BullMQ Queue để AI xử lý bất đồng bộ (kèm tenantId)
     // Thay thế setImmediate() — job được lưu trong Redis, có retry tự động
+    const ticketTenantId =
+      (savedTicket as Ticket & { tenant_id?: string | null }).tenant_id ?? null;
     try {
       await this.aiQueue.add(
         AI_JOB_TRIAGE,
         {
           ticketId: savedTicket.ticket_id,
           ticketCode: savedTicket.ticket_code,
+          tenantId: ticketTenantId,
         },
         {
           jobId: `ai-triage-${savedTicket.ticket_id}`,

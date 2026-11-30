@@ -57,6 +57,16 @@ export class TelegramWebhookController {
     receivedToken: string | undefined,
     @Body() update: unknown,
   ) {
+    const isUuid =
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+        channelId,
+      );
+    if (!isUuid) {
+      throw new NotFoundException(
+        `Không tìm thấy kênh Telegram: ${channelId}`,
+      );
+    }
+
     const channel = await this.dataSource
       .getRepository(Channel)
       .findOne({ where: { channel_id: channelId } });

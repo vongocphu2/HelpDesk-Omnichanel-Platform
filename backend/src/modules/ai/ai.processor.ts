@@ -16,6 +16,7 @@ import { DecisionGateService } from './decision-gate.service.js';
 export interface AiTriageJobData {
   ticketId: string;
   ticketCode: string;
+  tenantId?: string | null;
 }
 
 @Processor(AI_QUEUE_NAME)
@@ -32,12 +33,12 @@ export class AiProcessor extends WorkerHost {
    * Hàm xử lý chính — BullMQ tự động gọi khi có job mới trong Queue.
    */
   async process(job: Job<AiTriageJobData>): Promise<void> {
-    const { ticketId, ticketCode } = job.data;
+    const { ticketId, ticketCode, tenantId } = job.data;
 
     switch (job.name) {
       case AI_JOB_TRIAGE: {
         this.logger.log(
-          `[WORKER] Bắt đầu AI Triage — Ticket: ${ticketCode} (Job: ${job.id}, Lần thử: ${job.attemptsMade + 1})`,
+          `[WORKER] Bắt đầu AI Triage — Ticket: ${ticketCode}${tenantId ? ` (Tenant: ${tenantId})` : ''} (Job: ${job.id}, Lần thử: ${job.attemptsMade + 1})`,
         );
 
         try {

@@ -160,4 +160,36 @@ describe('TicketsGateway', () => {
     expect(leaveMock).toHaveBeenCalledWith('inbox:shop-b');
   });
 
+  it('tách phòng widget:<ticketCode> cho khách chat trên Web Widget', () => {
+    const { gateway, toMock, emitMock } = setup();
+
+    const joinMock = vi.fn();
+    const leaveMock = vi.fn();
+    const client = { id: 'widget-socket-1', join: joinMock, leave: leaveMock } as never;
+
+    gateway.handleJoinWidget(client, { ticket_code: 'TK-9001' });
+    expect(joinMock).toHaveBeenCalledWith('widget:TK-9001');
+
+    gateway.emitNewMessage({
+      message_id: 'msg-w1',
+      ticket_id: 'ticket-w1',
+      ticket_code: 'TK-9001',
+      sender_type: 'agent',
+      content: 'Shop đã nhận được yêu cầu của bạn.',
+      created_at: new Date(),
+      is_ai_draft: false,
+      tenant_id: 'shop-a',
+    });
+
+    expect(toMock).toHaveBeenCalledWith('widget:TK-9001');
+    expect(toMock).toHaveBeenCalledWith('inbox:shop-a');
+    expect(emitMock).toHaveBeenCalledWith(
+      'message:new',
+      expect.objectContaining({ ticket_code: 'TK-9001' }),
+    );
+
+    gateway.handleLeaveWidget(client, { ticket_code: 'TK-9001' });
+    expect(leaveMock).toHaveBeenCalledWith('widget:TK-9001');
+  });
+
 });

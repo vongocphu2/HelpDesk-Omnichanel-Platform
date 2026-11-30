@@ -2,6 +2,8 @@ import { describe, it, expect, vi } from 'vitest';
 import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { TelegramWebhookController } from './telegram-webhook.controller.js';
 
+const TEST_CHANNEL_ID = '11111111-1111-4111-8111-111111111111';
+
 function setup(options: {
   channel?: {
     channel_id: string;
@@ -14,7 +16,7 @@ function setup(options: {
   const channel =
     options.channel === undefined
       ? {
-          channel_id: 'ch-shop-a',
+          channel_id: TEST_CHANNEL_ID,
           channel_type: 'telegram',
           config_json: JSON.stringify({
             tenant_id: 'shop-a',
@@ -68,16 +70,16 @@ describe('TelegramWebhookController - Task 6.8', () => {
     const { controller, telegramService } = setup();
 
     const result = await controller.handleDynamicWebhook(
-      'ch-shop-a',
+      TEST_CHANNEL_ID,
       'shop-a-secret',
       validUpdate,
     );
 
-    expect(result).toEqual({ ok: true, channelId: 'ch-shop-a' });
+    expect(result).toEqual({ ok: true, channelId: TEST_CHANNEL_ID });
     expect(telegramService.handleUpdate).toHaveBeenCalledWith(validUpdate, {
       botToken: 'shop-a-bot-token',
       tenantId: 'shop-a',
-      channelId: 'ch-shop-a',
+      channelId: TEST_CHANNEL_ID,
     });
   });
 
@@ -93,7 +95,11 @@ describe('TelegramWebhookController - Task 6.8', () => {
     const { controller } = setup();
 
     await expect(
-      controller.handleDynamicWebhook('ch-shop-a', 'wrong-secret', validUpdate),
+      controller.handleDynamicWebhook(
+        TEST_CHANNEL_ID,
+        'wrong-secret',
+        validUpdate,
+      ),
     ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });

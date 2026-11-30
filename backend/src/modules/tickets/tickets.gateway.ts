@@ -41,7 +41,29 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
       (client.handshake.query['token'] as string | undefined) ??
       (client.handshake.headers.authorization?.replace(/^Bearer /i, '') ?? '');
 
+    // Hỗ trợ kết nối Web Widget (khách chat từ storefront kèm siteKey / ticketCode)
+    const siteKey =
+      (client.handshake.query['siteKey'] as string | undefined) ??
+      (client.handshake.headers['x-site-key'] as string | undefined);
+    const widgetTicketCode = client.handshake.query['ticketCode'] as
+      | string
+      | undefined;
+
     if (!token) {
+      if (siteKey || widgetTicketCode) {
+        client.data.widget = {
+          siteKey: siteKey ?? null,
+          ticketCode: widgetTicketCode ?? null,
+        };
+        if (widgetTicketCode) {
+          void client.join(`widget:${widgetTicketCode}`);
+        }
+        this.logger.debug(
+          `[WS] Widget connected: ${client.id}${widgetTicketCode ? ` room=widget:${widgetTicketCode}` : ''}`,
+        );
+        return;
+      }
+
       this.logger.debug(`[WS] Client ${client.id} không có token — ngắt kết nối`);
       client.disconnect();
       return;
@@ -130,13 +152,42 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
     this.logger.debug(`[WS] ${client.id} joined ${room}`);
   }
 
+  /** Task 6.2 — Khách Web Widget tham gia phòng riêng theo ticketCode */
+  @SubscribeMessage('join:widget')
+  handleJoinWidget(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { ticket_code: string },
+  ): void {
+    if (!data?.ticket_code) return;
+    const room = `widget:${data.ticket_code}`;
+    void client.join(room);
+    this.logger.debug(`[WS] ${client.id} joined ${room}`);
+  }
+
+  /** Task 6.2 — Khách Web Widget rời phòng */
+  @SubscribeMessage('leave:widget')
+  handleLeaveWidget(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() data: { ticket_code: string },
+  ): void {
+    if (!data?.ticket_code) return;
+    const room = `widget:${data.ticket_code}`;
+    void client.leave(room);
+    this.logger.debug(`[WS] ${client.id} left ${room}`);
+  }
+
   // ─── Phát sóng từ service khác ───────────────────────────────────────────
 
   private emitToTicketAndInbox(
     event: string,
-    payload: { ticket_id: string; tenant_id?: string | null },
+    payload: { ticket_id: string; ticket_code?: string; tenant_id?: string | null },
   ): void {
     this.server.to(`ticket:${payload.ticket_id}`).emit(event, payload);
+
+    // Phát tới phòng riêng của Web Widget nếu có ticket_code (cho khách hàng đang mở chat)
+    if (payload.ticket_code && event !== 'triage:completed') {
+      this.server.to(`widget:${payload.ticket_code}`).emit(event, payload);
+    }
 
     // Nếu có tenant_id → chỉ phát tới phòng của Shop đó để cô lập dữ liệu Multi-Tenant
     if (payload.tenant_id) {

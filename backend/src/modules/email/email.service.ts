@@ -12,6 +12,7 @@ import { TicketsService } from '../tickets/tickets.service.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { EmailProcessedMessage } from './email-processed.entity.js';
+import { Channel } from '../../database/entities/index.js';
 export interface EmailSmtpOverride {
   host?: string;
   port?: number;
@@ -148,12 +149,12 @@ export class EmailService {
   }
   
   // Hàm 4: Đọc nội dung của một email theo UID
-  async readEmailContent(uid: number) {
+  async readEmailContent(uid: number, imapOverride?: EmailImapOverride) {
     if (!Number.isSafeInteger(uid) || uid <= 0) {
       throw new Error('UID email không hợp lệ');
     }
 
-    const client = this.createImapClient();
+    const client = this.createImapClient(imapOverride);
 
     try {
       // Kết nối Gmail bằng IMAP
@@ -197,9 +198,12 @@ export class EmailService {
   }
   
   // Chuẩn hóa email thành dữ liệu dùng cho Ticket Service
-  async normalizeEmail(uid: number): Promise<NormalizedEmail> {
+  async normalizeEmail(
+    uid: number,
+    imapOverride?: EmailImapOverride,
+  ): Promise<NormalizedEmail> {
     // Đọc nội dung email từ Gmail
-    const email = await this.readEmailContent(uid);
+    const email = await this.readEmailContent(uid, imapOverride);
 
     // Lấy địa chỉ email người gửi
     const fromEmail = email.from?.trim() ?? '';
@@ -253,9 +257,11 @@ async createTicketFromEmail(email: NormalizedEmail) {
 private async processEmailWithTransaction(
   email: NormalizedEmail,
   uidValidity: string,
+  options?: { mailbox?: string; channelId?: string },
 ): Promise<void> {
-  const mailbox = this.configService
-    .getOrThrow<string>('EMAIL_USER')
+  const mailbox = (
+    options?.mailbox ?? this.configService.getOrThrow<string>('EMAIL_USER')
+  )
     .trim()
     .toLowerCase();
 
@@ -334,35 +340,120 @@ private async processEmailWithTransaction(
       return;
     }
 
-    // Nếu chưa cấu hình email trong môi trường thì bỏ qua
-    const host = this.configService.get<string>('EMAIL_IMAP_HOST');
-    const user = this.configService.get<string>('EMAIL_USER');
-    if (!host || !user || user.includes('example.com') || user.includes('your_helpdesk')) {
-      return;
-    }
-
     this.isCheckingEmail = true;
 
     try {
+      const polledMailboxes = new Set<string>();
+
+      // 1. Task 6.8: Kéo email theo cấu hình IMAP riêng từng Shop trong bảng channels
+      try {
+        const emailChannels = await this.dataSource
+          .getRepository(Channel)
+          .find({ where: { channel_type: 'email' } });
+
+        for (const ch of emailChannels) {
+          if (!ch.config_json) continue;
+          let cfg: Record<string, unknown> = {};
+          try {
+            const parsed = JSON.parse(ch.config_json) as unknown;
+            if (typeof parsed === 'object' && parsed !== null) {
+              cfg = parsed as Record<string, unknown>;
+            }
+          } catch {
+            continue;
+          }
+
+          const imapHost =
+            typeof cfg.imap_host === 'string' ? cfg.imap_host.trim() : '';
+          const imapUser =
+            typeof cfg.imap_user === 'string'
+              ? cfg.imap_user.trim()
+              : typeof cfg.email_user === 'string'
+                ? cfg.email_user.trim()
+                : '';
+          const imapPass =
+            typeof cfg.imap_pass === 'string'
+              ? cfg.imap_pass
+              : typeof cfg.email_password === 'string'
+                ? cfg.email_password
+                : '';
+
+          if (!imapHost || !imapUser || !imapPass) continue;
+
+          const imapPort =
+            typeof cfg.imap_port === 'number' ? cfg.imap_port : 993;
+          const imapSecure =
+            typeof cfg.imap_secure === 'boolean'
+              ? cfg.imap_secure
+              : imapPort === 993;
+
+          polledMailboxes.add(imapUser.toLowerCase());
+          await this.syncMailbox(
+            {
+              host: imapHost,
+              port: imapPort,
+              secure: imapSecure,
+              user: imapUser,
+              pass: imapPass,
+            },
+            {
+              stateKey: `channel-${ch.channel_id}`,
+              mailbox: imapUser,
+              channelId: ch.channel_id,
+            },
+          );
+        }
+      } catch (err) {
+        console.warn(
+          '[EMAIL AUTO CHECK] Không thể đọc danh sách channel email từ DB:',
+          err instanceof Error ? err.message : String(err),
+        );
+      }
+
+      // 2. Fallback: Kéo hộp thư mặc định từ .env nếu có cấu hình hợp lệ
+      const host = this.configService.get<string>('EMAIL_IMAP_HOST');
+      const user = this.configService.get<string>('EMAIL_USER');
+      if (
+        host &&
+        user &&
+        !user.includes('example.com') &&
+        !user.includes('your_helpdesk') &&
+        !polledMailboxes.has(user.trim().toLowerCase())
+      ) {
+        await this.syncMailbox();
+      }
+    } finally {
+      this.isCheckingEmail = false;
+    }
+  }
+
+  private async syncMailbox(
+    imapOverride?: EmailImapOverride,
+    options?: { stateKey?: string; mailbox?: string; channelId?: string },
+  ): Promise<void> {
+    try {
       // Đọc trạng thái đã lưu từ JSON
-      const state = await this.loadEmailSyncState();
+      const state = await this.loadEmailSyncState(options?.stateKey);
 
       // Lấy UIDVALIDITY và mốc UID hiện tại từ Gmail
-      const inboxInfo = await this.getInboxSyncInfo();
+      const inboxInfo = await this.getInboxSyncInfo(imapOverride);
 
       // Lần chạy đầu tiên: bỏ qua email cũ (phương án A)
       if (
         state.uidValidity === null &&
         state.lastProcessedUid === null
       ) {
-        await this.saveEmailSyncState({
-          uidValidity: inboxInfo.uidValidity,
-          lastProcessedUid: inboxInfo.lastUid,
-          failedUids: [],
-        });
+        await this.saveEmailSyncState(
+          {
+            uidValidity: inboxInfo.uidValidity,
+            lastProcessedUid: inboxInfo.lastUid,
+            failedUids: [],
+          },
+          options?.stateKey,
+        );
 
         console.log(
-          `[EMAIL AUTO CHECK] Khởi tạo trạng thái: UID ${inboxInfo.lastUid}`,
+          `[EMAIL AUTO CHECK] Khởi tạo trạng thái${options?.mailbox ? ` (${options.mailbox})` : ''}: UID ${inboxInfo.lastUid}`,
         );
 
         return;
@@ -382,6 +473,7 @@ private async processEmailWithTransaction(
       // Tìm các email mới
       const newUids = await this.getNewEmailUids(
         state.lastProcessedUid,
+        imapOverride,
       );
 
       // Retry failed messages even after the cursor has advanced or the app restarts.
@@ -400,7 +492,7 @@ private async processEmailWithTransaction(
 
       for (const uid of uids) {
         try {
-          const email = await this.normalizeEmail(uid);
+          const email = await this.normalizeEmail(uid, imapOverride);
 
           console.log('[EMAIL NORMALIZED]', {
             imapUid: email.imapUid,
@@ -412,7 +504,10 @@ private async processEmailWithTransaction(
             channel: email.channel,
           });
 
-          await this.processEmailWithTransaction(email, state.uidValidity);
+          await this.processEmailWithTransaction(email, state.uidValidity, {
+            mailbox: options?.mailbox,
+            channelId: options?.channelId,
+          });
           pendingUids.delete(uid);
         } catch (error) {
           pendingUids.add(uid);
@@ -424,33 +519,36 @@ private async processEmailWithTransaction(
 
         // Persist the cursor and retry list together. A disk failure aborts this
         // poll; the DB's unique key makes replaying a committed ticket safe.
-        await this.saveEmailSyncState({
-          uidValidity: state.uidValidity,
-          lastProcessedUid: Math.max(state.lastProcessedUid, uid),
-          failedUids: [...pendingUids].sort((a, b) => a - b),
-        });
+        await this.saveEmailSyncState(
+          {
+            uidValidity: state.uidValidity,
+            lastProcessedUid: Math.max(state.lastProcessedUid, uid),
+            failedUids: [...pendingUids].sort((a, b) => a - b),
+          },
+          options?.stateKey,
+        );
         state.lastProcessedUid = Math.max(state.lastProcessedUid, uid);
       }
-
     } catch (error) {
       console.error(
-        '[EMAIL AUTO CHECK] Lỗi đồng bộ:',
+        `[EMAIL AUTO CHECK] Lỗi đồng bộ${options?.mailbox ? ` (${options.mailbox})` : ''}:`,
         error instanceof Error
           ? error.message
           : 'Lỗi không xác định',
       );
-    } finally {
-      this.isCheckingEmail = false;
     }
   }
 
   // Lấy UID của các email có UID lớn hơn lastUid
-  async getNewEmailUids(lastUid: number): Promise<number[]> {
+  async getNewEmailUids(
+    lastUid: number,
+    imapOverride?: EmailImapOverride,
+  ): Promise<number[]> {
     if (!Number.isSafeInteger(lastUid) || lastUid < 0) {
       throw new Error('lastUid không hợp lệ');
     }
 
-    const client = this.createImapClient();
+    const client = this.createImapClient(imapOverride);
 
     try {
       await client.connect();
@@ -553,14 +651,17 @@ private async processEmailWithTransaction(
   }
   
   // Đọc trạng thái đồng bộ email từ file JSON
-  private async loadEmailSyncState(): Promise<EmailSyncState> {
+  private async loadEmailSyncState(stateKey?: string): Promise<EmailSyncState> {
     const dirPath = join(
       process.cwd(),
       'data',
     );
+    const fileName = stateKey
+      ? `email-sync-state-${stateKey}.json`
+      : 'email-sync-state.json';
     const filePath = join(
       dirPath,
-      'email-sync-state.json',
+      fileName,
     );
 
     try {
@@ -644,14 +745,18 @@ private async processEmailWithTransaction(
   // Lưu trạng thái đồng bộ IMAP vào file JSON
   private async saveEmailSyncState(
     state: EmailSyncState,
+    stateKey?: string,
   ): Promise<void> {
     const dirPath = join(
       process.cwd(),
       'data',
     );
+    const fileName = stateKey
+      ? `email-sync-state-${stateKey}.json`
+      : 'email-sync-state.json';
     const filePath = join(
       dirPath,
-      'email-sync-state.json',
+      fileName,
     );
 
     const tempPath = `${filePath}.tmp`;
@@ -675,11 +780,11 @@ private async processEmailWithTransaction(
   }
   
   // Lấy thông tin đồng bộ của hộp thư INBOX
-  async getInboxSyncInfo(): Promise<{
+  async getInboxSyncInfo(imapOverride?: EmailImapOverride): Promise<{
     uidValidity: string;
     lastUid: number;
   }> {
-    const client = this.createImapClient();
+    const client = this.createImapClient(imapOverride);
 
     try {
       await client.connect();
