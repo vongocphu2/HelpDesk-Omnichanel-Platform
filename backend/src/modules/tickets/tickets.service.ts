@@ -737,6 +737,7 @@ export class TicketsService {
     identifier: string,
     dto: UpdateTicketDto,
     changedBy: string | null = null,
+    tenantId?: string,
   ): Promise<Ticket> {
     if (dto.status === undefined && dto.priority === undefined) {
       throw new BadRequestException(
@@ -744,7 +745,7 @@ export class TicketsService {
       );
     }
 
-    const updated = await this.ticketRepo.manager.transaction(async (manager) => {
+    const runInTx = async (manager: import('typeorm').EntityManager) => {
       const ticketRepo = manager.getRepository(Ticket);
       const historyRepo = manager.getRepository(TicketStatusHistory);
 
@@ -755,8 +756,8 @@ export class TicketsService {
 
       const ticket = await ticketRepo.findOne({
         where: isUuid
-          ? { ticket_id: identifier }
-          : { ticket_code: identifier },
+          ? { ticket_id: identifier, ...(tenantId ? { tenant_id: tenantId } : {}) }
+          : { ticket_code: identifier, ...(tenantId ? { tenant_id: tenantId } : {}) },
         lock: { mode: 'pessimistic_write' },
       });
 
@@ -803,7 +804,16 @@ export class TicketsService {
       }
 
       return this.findById(ticket.ticket_id, manager);
-    });
+    };
+
+    const updated =
+      tenantId && this.ticketRepo.manager?.dataSource
+        ? await withTenant(
+            this.ticketRepo.manager.dataSource,
+            tenantId,
+            runInTx,
+          )
+        : await this.ticketRepo.manager.transaction(runInTx);
     this.publishTicketUpdated(updated);
     return updated;
   }
@@ -894,36 +904,60 @@ export class TicketsService {
   async assignTicketRoundRobin(
     ticketId: string,
     allowReassign = false,
+    tenantId?: string,
   ): Promise<Ticket> {
-    const assignedTicket = allowReassign
-      ? await this.roundRobinService.assignNextAgent(ticketId, undefined, true)
-      : await this.roundRobinService.assignNextAgent(ticketId);
-    const ticket = await this.findById(assignedTicket.ticket_id);
+    let ticket: Ticket;
+    if (tenantId && this.ticketRepo.manager?.dataSource) {
+      ticket = await withTenant(
+        this.ticketRepo.manager.dataSource,
+        tenantId,
+        async (manager) => {
+          const assignedTicket = await this.roundRobinService.assignNextAgent(
+            ticketId,
+            manager,
+            allowReassign,
+          );
+          return this.findById(assignedTicket.ticket_id, manager);
+        },
+      );
+    } else {
+      const assignedTicket = allowReassign
+        ? await this.roundRobinService.assignNextAgent(ticketId, undefined, true)
+        : await this.roundRobinService.assignNextAgent(ticketId);
+      ticket = await this.findById(assignedTicket.ticket_id);
+    }
     this.publishTicketUpdated(ticket);
     return ticket;
   }
 
-  async assignTicket(ticketId: string, agentId: string): Promise<Ticket> {
-    const updated = await this.ticketRepo.manager.transaction(async (manager) => {
+  async assignTicket(
+    ticketId: string,
+    agentId: string,
+    tenantId?: string,
+  ): Promise<Ticket> {
+    const runInTx = async (manager: import('typeorm').EntityManager) => {
       const ticketRepo = manager.getRepository(Ticket);
       const userRepo = manager.getRepository(User);
 
       // Tìm Ticket thật trong PostgreSQL và khóa bản ghi
       // để tránh hai yêu cầu phân công đồng thời ghi đè nhau.
-      const ticket = await ticketRepo
+      const ticketQuery = ticketRepo
         .createQueryBuilder('ticket')
         .setLock('pessimistic_write')
-        .where('ticket.ticket_id::text = :id OR ticket.ticket_code = :id', {
+        .where('(ticket.ticket_id::text = :id OR ticket.ticket_code = :id)', {
           id: ticketId,
-        })
-        .getOne();
+        });
+      if (tenantId) {
+        ticketQuery.andWhere('ticket.tenant_id = :tenantId', { tenantId });
+      }
+      const ticket = await ticketQuery.getOne();
 
       if (!ticket) {
         throw new NotFoundException('Không tìm thấy Ticket');
       }
 
       // Kiểm tra Agent tồn tại, có vai trò Agent và đang hoạt động.
-      const agent = await userRepo
+      const agentQuery = userRepo
         .createQueryBuilder('user')
         .innerJoin('user.role', 'role')
         .where('user.user_id = :agentId', { agentId })
@@ -932,8 +966,11 @@ export class TicketsService {
         })
         .andWhere('LOWER(user.status) = :status', {
           status: 'active',
-        })
-        .getOne();
+        });
+      if (tenantId) {
+        agentQuery.andWhere('user.tenant_id = :tenantId', { tenantId });
+      }
+      const agent = await agentQuery.getOne();
 
       if (!agent) {
         throw new BadRequestException(
@@ -950,7 +987,16 @@ export class TicketsService {
       );
 
       return this.findById(ticket.ticket_id, manager);
-    });
+    };
+
+    const updated =
+      tenantId && this.ticketRepo.manager?.dataSource
+        ? await withTenant(
+            this.ticketRepo.manager.dataSource,
+            tenantId,
+            runInTx,
+          )
+        : await this.ticketRepo.manager.transaction(runInTx);
     this.publishTicketUpdated(updated);
     return updated;
   }

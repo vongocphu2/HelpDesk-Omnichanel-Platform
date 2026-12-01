@@ -181,4 +181,97 @@ describe('TicketsGateway', () => {
     );
   });
 
+  it('từ chối kết nối widget khi thiếu hoặc sai siteKey / ticketCode / customerId', async () => {
+    const authService = { authenticate: vi.fn() };
+    const dataSource = {
+      query: vi.fn().mockResolvedValue([]),
+      transaction: vi.fn(),
+    };
+    const gateway = new TicketsGateway(authService as never, dataSource as never);
+
+    const noCredsClient = {
+      id: 'w-bad-1',
+      handshake: { auth: {}, query: { ticketCode: 'TK-9001' }, headers: {} },
+      data: {},
+      join: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    await gateway.handleConnection(noCredsClient as never);
+    expect(noCredsClient.disconnect).toHaveBeenCalledOnce();
+    expect(noCredsClient.join).not.toHaveBeenCalled();
+
+    const badSiteKeyClient = {
+      id: 'w-bad-2',
+      handshake: {
+        auth: {},
+        query: { siteKey: 'pk_fake', ticketCode: 'TK-9001', customerId: 'CUST-1' },
+        headers: {},
+      },
+      data: {},
+      join: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    await gateway.handleConnection(badSiteKeyClient as never);
+    expect(badSiteKeyClient.disconnect).toHaveBeenCalledOnce();
+    expect(badSiteKeyClient.join).not.toHaveBeenCalled();
+  });
+
+  it('cho phép widget vào widget:<ticketCode> khi xác thực siteKey + chủ ticket trong withTenant và không cho join:ticket', async () => {
+    const authService = { authenticate: vi.fn() };
+    const qb = {
+      innerJoin: vi.fn().mockReturnThis(),
+      where: vi.fn().mockReturnThis(),
+      andWhere: vi.fn().mockReturnThis(),
+      select: vi.fn().mockReturnThis(),
+      getOne: vi.fn().mockResolvedValue({ ticket_id: 't-1', ticket_code: 'TK-9001' }),
+    };
+    const dataSource = {
+      query: vi.fn().mockResolvedValue([{ tenant_id: 'shop-a' }]),
+      transaction: vi.fn(async (cb: (m: unknown) => Promise<unknown>) =>
+        cb({
+          query: vi.fn().mockResolvedValue([]),
+          getRepository: vi.fn().mockReturnValue({
+            createQueryBuilder: vi.fn().mockReturnValue(qb),
+          }),
+        }),
+      ),
+    };
+    const gateway = new TicketsGateway(authService as never, dataSource as never);
+    const emitMock = vi.fn();
+    const toMock = vi.fn().mockReturnValue({ emit: emitMock });
+    gateway.server = { to: toMock } as never;
+
+    const client = {
+      id: 'w-ok',
+      handshake: {
+        auth: { siteKey: 'pk_shop_a', ticketCode: 'TK-9001', customerId: 'CUST-A01' },
+        query: {},
+        headers: {},
+      },
+      data: {},
+      join: vi.fn(),
+      disconnect: vi.fn(),
+    };
+
+    await gateway.handleConnection(client as never);
+    expect(client.disconnect).not.toHaveBeenCalled();
+    expect(client.join).toHaveBeenCalledWith('widget:TK-9001');
+
+    // Widget không có client.data.user nên không được phép join:ticket
+    gateway.handleJoinTicket(client as never, { ticket_id: 'other-ticket' });
+    expect(client.join).not.toHaveBeenCalledWith('ticket:other-ticket');
+
+    gateway.emitNewMessage({
+      tenant_id: 'shop-a',
+      message_id: 'msg-w1',
+      ticket_id: 't-1',
+      ticket_code: 'TK-9001',
+      sender_type: 'agent',
+      content: 'Shop đã phản hồi.',
+      created_at: new Date(),
+      is_ai_draft: false,
+    });
+    expect(toMock).toHaveBeenCalledWith('widget:TK-9001');
+  });
+
 });
