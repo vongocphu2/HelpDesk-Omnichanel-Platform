@@ -301,7 +301,7 @@ async createTicketFromEmail(email: NormalizedEmail) {
 private async processEmailWithTransaction(
   email: NormalizedEmail,
   uidValidity: string,
-  options?: { mailbox?: string; tenantId?: string },
+  options?: { mailbox?: string; tenantId?: string; channelId?: string },
 ): Promise<void> {
   const mailbox = (
     options?.mailbox ?? this.configService.getOrThrow<string>('EMAIL_USER')
@@ -359,7 +359,7 @@ private async processEmailWithTransaction(
       }
     }
 
-    // Tạo Ticket bằng cùng EntityManager.
+    // Tạo Ticket bằng cùng EntityManager (truyền đúng channelId nếu có).
     const ticket = await this.ticketsService.createFromWebForm(
       {
         customer_name:
@@ -378,6 +378,8 @@ private async processEmailWithTransaction(
         priority: 'medium',
       },
       manager,
+      undefined,
+      options?.channelId,
     );
 
     // Đánh dấu hoàn tất trong cùng transaction.
@@ -422,16 +424,15 @@ private async processEmailWithTransaction(
 
     try {
       const polledMailboxes = new Set<string>();
-      let defaultTenantId: string | undefined;
+      const hasRealDbQuery = typeof this.dataSource?.query === 'function';
 
       // 1. Lấy danh sách Shop active (public.tenants không bật RLS) rồi query channels trong withTenant
       try {
-        if (typeof this.dataSource?.query === 'function') {
+        if (hasRealDbQuery) {
           const tenants: Array<{ tenant_id: string }> =
             await this.dataSource.query(
               `SELECT tenant_id FROM public.tenants WHERE status = 'active'`,
             );
-          defaultTenantId = tenants[0]?.tenant_id;
 
           for (const row of tenants) {
             const emailChannels = await withTenant(
@@ -492,6 +493,7 @@ private async processEmailWithTransaction(
                   stateKey: `channel-${ch.channel_id}`,
                   mailbox: imapUser,
                   tenantId: ch.tenant_id ?? row.tenant_id,
+                  channelId: ch.channel_id,
                 },
               );
             }
@@ -504,7 +506,7 @@ private async processEmailWithTransaction(
         );
       }
 
-      // 2. Fallback hộp thư mặc định từ .env nếu hợp lệ và chưa poll ở bước trên
+      // 2. Fallback hộp thư .env: bắt buộc có ánh xạ rõ ràng EMAIL_TENANT_ID (+ channel thuộc tenant) khi chạy DB thật
       const host = this.configService.get<string>('EMAIL_IMAP_HOST');
       const user = this.configService.get<string>('EMAIL_USER');
       if (
@@ -514,7 +516,41 @@ private async processEmailWithTransaction(
         !user.includes('your_helpdesk') &&
         !polledMailboxes.has(user.trim().toLowerCase())
       ) {
-        await this.syncMailbox(undefined, { tenantId: defaultTenantId });
+        if (!hasRealDbQuery) {
+          await this.syncMailbox();
+        } else {
+          const envTenantId =
+            this.configService.get<string>('EMAIL_TENANT_ID')?.trim();
+          const envChannelId =
+            this.configService.get<string>('EMAIL_CHANNEL_ID')?.trim();
+
+          if (!envTenantId) {
+            console.error(
+              `[EMAIL AUTO CHECK] Hộp thư .env (${user}) thiếu ánh xạ EMAIL_TENANT_ID; bỏ qua đồng bộ.`,
+            );
+          } else {
+            const mappedChannel = await withTenant(
+              this.dataSource,
+              envTenantId,
+              (manager) =>
+                manager.getRepository(Channel).findOne({
+                  where: envChannelId
+                    ? { channel_id: envChannelId, channel_type: 'email' }
+                    : { channel_type: 'email' },
+                }),
+            );
+            if (!mappedChannel) {
+              console.error(
+                `[EMAIL AUTO CHECK] Không tìm thấy channel email thuộc tenant ${envTenantId} cho hộp thư .env (${user}); bỏ qua đồng bộ.`,
+              );
+            } else {
+              await this.syncMailbox(undefined, {
+                tenantId: envTenantId,
+                channelId: mappedChannel.channel_id,
+              });
+            }
+          }
+        }
       }
     } finally {
       this.isCheckingEmail = false;
@@ -523,7 +559,12 @@ private async processEmailWithTransaction(
 
   private async syncMailbox(
     imapOverride?: EmailImapOverride,
-    options?: { stateKey?: string; mailbox?: string; tenantId?: string },
+    options?: {
+      stateKey?: string;
+      mailbox?: string;
+      tenantId?: string;
+      channelId?: string;
+    },
   ): Promise<void> {
     try {
       // Đọc trạng thái đã lưu từ JSON
@@ -609,6 +650,7 @@ private async processEmailWithTransaction(
           await this.processEmailWithTransaction(email, state.uidValidity, {
             mailbox: options?.mailbox,
             tenantId: options?.tenantId,
+            channelId: options?.channelId,
           });
           pendingUids.delete(uid);
         } catch (error) {

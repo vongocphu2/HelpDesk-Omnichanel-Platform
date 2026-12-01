@@ -56,7 +56,6 @@ export class User {
         type: 'varchar',
         length: 50,
         nullable: true,
-        unique: true,
     })
     telegram_user_id: string | null;
 

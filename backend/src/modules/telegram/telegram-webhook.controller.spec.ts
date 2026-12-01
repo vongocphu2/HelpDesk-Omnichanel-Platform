@@ -121,4 +121,29 @@ describe('TelegramWebhookController (withTenant + RLS)', () => {
       controller.handleDynamicWebhook('not-a-uuid', 'secret-shop-a', validUpdate),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it('từ chối 401 khi channel chưa cấu hình webhook secret', async () => {
+    const { controller, telegramService } = setup({
+      tenants: [{ tenant_id: 'tenant-shop-a' }],
+      channelByTenant: {
+        'tenant-shop-a': {
+          channel_id: '11111111-1111-4111-8111-111111111111',
+          channel_type: 'telegram',
+          tenant_id: 'tenant-shop-a',
+          config_json: JSON.stringify({
+            telegram_bot_token: 'bot-token-shop-a',
+          }),
+        },
+      },
+    });
+
+    await expect(
+      controller.handleDynamicWebhook(
+        '11111111-1111-4111-8111-111111111111',
+        'any-secret',
+        validUpdate,
+      ),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
+    expect(telegramService.handleUpdate).not.toHaveBeenCalled();
+  });
 });

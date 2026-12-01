@@ -104,22 +104,26 @@ export class TelegramWebhookController {
       cfg.webhook_secret?.trim() ||
       this.configService.get<string>('TELEGRAM_WEBHOOK_SECRET')?.trim();
 
-    if (expectedSecret) {
-      if (typeof receivedToken !== 'string' || receivedToken.length === 0) {
-        throw new UnauthorizedException('Thiếu Telegram webhook secret');
-      }
+    if (!expectedSecret) {
+      throw new UnauthorizedException(
+        'Kênh Telegram chưa cấu hình webhook secret',
+      );
+    }
 
-      const expectedBuf = Buffer.from(expectedSecret);
-      const receivedBuf = Buffer.from(receivedToken);
+    if (typeof receivedToken !== 'string' || receivedToken.length === 0) {
+      throw new UnauthorizedException('Thiếu Telegram webhook secret');
+    }
 
-      if (
-        expectedBuf.length !== receivedBuf.length ||
-        !timingSafeEqual(expectedBuf, receivedBuf)
-      ) {
-        throw new UnauthorizedException(
-          'Telegram webhook secret không hợp lệ',
-        );
-      }
+    const expectedBuf = Buffer.from(expectedSecret);
+    const receivedBuf = Buffer.from(receivedToken);
+
+    if (
+      expectedBuf.length !== receivedBuf.length ||
+      !timingSafeEqual(expectedBuf, receivedBuf)
+    ) {
+      throw new UnauthorizedException(
+        'Telegram webhook secret không hợp lệ',
+      );
     }
 
     assertValidTelegramUpdate(update);

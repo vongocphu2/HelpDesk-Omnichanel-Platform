@@ -306,11 +306,13 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     const runInTransaction = async (manager: import('typeorm').EntityManager) => {
       const repo = manager.getRepository(TelegramProcessedUpdate);
 
-      // Chỉ một transaction được quyền xử lý một update_id (Deduplication).
+      // Chỉ một transaction được quyền xử lý một update_id theo từng tenant + channel (Deduplication).
       const inserted = await repo
         .createQueryBuilder()
         .insert()
         .values({
+          ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
+          channelId: context?.channelId ?? null,
           updateId: String(update.update_id),
           chatId: String(message.chat.id),
           messageId: String(message.message_id),
@@ -331,7 +333,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const userRepo = manager.getRepository(User);
 
       let customer = await userRepo.findOne({
-        where: { telegram_user_id: telegramUserIdText },
+        where: {
+          telegram_user_id: telegramUserIdText,
+          ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
+        },
       });
 
       if (!customer) {
@@ -351,6 +356,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           .createQueryBuilder()
           .insert()
           .values({
+            ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
             full_name: senderName,
             email: null,
             telegram_user_id: telegramUserIdText,
@@ -366,7 +372,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           .execute();
 
         customer = await userRepo.findOne({
-          where: { telegram_user_id: telegramUserIdText },
+          where: {
+            telegram_user_id: telegramUserIdText,
+            ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
+          },
         });
       }
 
@@ -408,6 +417,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         },
         manager,
         customer.user_id,
+        context?.channelId,
       );
 
       await repo.update(

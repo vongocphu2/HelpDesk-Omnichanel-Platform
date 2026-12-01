@@ -274,4 +274,41 @@ describe('TicketsGateway', () => {
     expect(toMock).toHaveBeenCalledWith('widget:TK-9001');
   });
 
+  it('chặn nhân viên Shop A vào room ticket của Shop B dù biết ticket_id (kiểm tra qua withTenant)', async () => {
+    const authService = { authenticate: vi.fn() };
+    const findOne = vi
+      .fn()
+      .mockResolvedValueOnce(null) // ticket thuộc Shop B -> RLS trả null trong Shop A
+      .mockResolvedValueOnce({ ticket_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+
+    const dataSource = {
+      query: vi.fn(),
+      transaction: vi.fn(async (cb: (m: unknown) => Promise<unknown>) =>
+        cb({
+          query: vi.fn().mockResolvedValue([]),
+          getRepository: vi.fn().mockReturnValue({ findOne }),
+        }),
+      ),
+    };
+
+    const gateway = new TicketsGateway(authService as never, dataSource as never);
+    const client = {
+      id: 'staff-shop-a',
+      data: { user: { user_id: 'u-a', role: 'agent', tenant_id: 'shop-a' } },
+      join: vi.fn(),
+    };
+
+    await gateway.handleJoinTicket(client as never, {
+      ticket_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    });
+    expect(client.join).not.toHaveBeenCalled();
+
+    await gateway.handleJoinTicket(client as never, {
+      ticket_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    });
+    expect(client.join).toHaveBeenCalledWith(
+      'ticket:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    );
+  });
+
 });

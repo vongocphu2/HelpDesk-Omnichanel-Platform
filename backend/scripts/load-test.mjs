@@ -15,9 +15,10 @@ import { performance } from 'node:perf_hooks';
 const BASE_URL = (process.env.BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
 const TARGET_ENDPOINT = process.env.TARGET_ENDPOINT || '/api/v1/tickets';
 const METHOD = (process.env.METHOD || 'POST').toUpperCase();
-const TOTAL_REQUESTS = Number(process.env.TOTAL_REQUESTS || 50);
-const CONCURRENCY = Number(process.env.CONCURRENCY || 10);
+const TOTAL_REQUESTS = Number(process.env.TOTAL_REQUESTS || 100);
+const CONCURRENCY = Number(process.env.CONCURRENCY || 25);
 const SLA_MS = Number(process.env.SLA_MS || 500);
+const MIN_RPS = Number(process.env.MIN_RPS || 50);
 const SITE_KEY = process.env.SITE_KEY || '';
 
 function buildPayload(index) {
@@ -102,7 +103,7 @@ async function main() {
   const p99Ms = percentile(durations, 99);
   const maxMs = durations[durations.length - 1] ?? 0;
   const rps = results.length / Math.max(0.001, totalTimeSec);
-  const passSla = p95Ms < SLA_MS && failCount === 0;
+  const passSla = p95Ms < SLA_MS && failCount === 0 && rps >= MIN_RPS;
 
   const summary = {
     total: results.length,
@@ -110,6 +111,7 @@ async function main() {
     failed: failCount,
     totalTimeSec: Number(totalTimeSec.toFixed(2)),
     throughputRps: Number(rps.toFixed(2)),
+    minRpsTarget: MIN_RPS,
     avgMs: Number(avgMs.toFixed(2)),
     p95Ms: Number(p95Ms.toFixed(2)),
     p99Ms: Number(p99Ms.toFixed(2)),

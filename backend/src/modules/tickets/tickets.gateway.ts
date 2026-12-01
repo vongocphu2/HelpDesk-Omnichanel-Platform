@@ -143,13 +143,55 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
   }
 
   @SubscribeMessage('join:ticket')
-  handleJoinTicket(
+  async handleJoinTicket(
     @ConnectedSocket() client: Socket,
     @MessageBody() data: { ticket_id: string },
-  ): void {
-    if (!client.data?.user || typeof data?.ticket_id !== 'string') return;
-    const room = `ticket:${data.ticket_id}`;
-    void client.join(room);
+  ): Promise<void> {
+    const user = client.data?.user as { tenant_id?: string | null } | undefined;
+    if (!user || typeof data?.ticket_id !== 'string' || !data.ticket_id.trim()) {
+      return;
+    }
+
+    const ticketIdentifier = data.ticket_id.trim();
+    const tenantId = user.tenant_id ?? null;
+
+    if (tenantId) {
+      if (!this.dataSource) {
+        return;
+      }
+      const isUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+          ticketIdentifier,
+        );
+      try {
+        const ownedTicket = await withTenant(
+          this.dataSource,
+          tenantId,
+          (manager) =>
+            manager.getRepository(Ticket).findOne({
+              where: isUuid
+                ? { ticket_id: ticketIdentifier }
+                : { ticket_code: ticketIdentifier },
+              select: { ticket_id: true },
+            }),
+        );
+        if (!ownedTicket) {
+          this.logger.debug(
+            `[WS] ${client.id} (tenant=${tenantId}) bị từ chối join ticket=${ticketIdentifier}`,
+          );
+          return;
+        }
+        const room = `ticket:${ownedTicket.ticket_id}`;
+        await client.join(room);
+        this.logger.debug(`[WS] ${client.id} joined ${room}`);
+        return;
+      } catch {
+        return;
+      }
+    }
+
+    const room = `ticket:${ticketIdentifier}`;
+    await client.join(room);
     this.logger.debug(`[WS] ${client.id} joined ${room}`);
   }
 

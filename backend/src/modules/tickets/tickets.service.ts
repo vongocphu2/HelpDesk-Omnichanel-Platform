@@ -204,10 +204,11 @@ export class TicketsService {
     dto: CreateTicketDto,
     manager?: EntityManager,
     telegramCustomerId?: string,
+    channelId?: string,
   ): Promise<Ticket> {
     if (!manager) {
       const created = await this.ticketRepo.manager.transaction((transactionManager) =>
-        this.createFromWebForm(dto, transactionManager, telegramCustomerId),
+        this.createFromWebForm(dto, transactionManager, telegramCustomerId, channelId),
       );
       this.publishCreatedTicket(created);
       return created;
@@ -290,13 +291,38 @@ export class TicketsService {
       }
     }
 
-    // 2. Tìm hoặc tạo kênh tiếp nhận
+    // 2. Tìm đúng channel theo channelId (nếu có) và xác minh thuộc tenant, hoặc fallback getOrCreateChannel
     const channelType = dto.channel_type || 'web';
 
-    const channel = await this.getOrCreateChannel(
-      channelType,
-      manager,
-    );
+    let channel: Channel;
+    if (channelId) {
+      const targetChannel = await manager.getRepository(Channel).findOne({
+        where: { channel_id: channelId },
+      });
+      if (!targetChannel) {
+        throw new NotFoundException(`Không tìm thấy kênh tiếp nhận: ${channelId}`);
+      }
+      if (targetChannel.channel_type !== channelType) {
+        throw new BadRequestException(
+          `Kênh ${channelId} không khớp loại ${channelType}`,
+        );
+      }
+      if (
+        customer.tenant_id &&
+        targetChannel.tenant_id &&
+        targetChannel.tenant_id !== customer.tenant_id
+      ) {
+        throw new ConflictException(
+          `Kênh ${channelId} không thuộc Shop của khách hàng`,
+        );
+      }
+      channel = targetChannel;
+    } else {
+      channel = await this.getOrCreateChannel(
+        channelType,
+        manager,
+      );
+    }
 
     // 3. Sinh mã Ticket
     const ticketCode =
