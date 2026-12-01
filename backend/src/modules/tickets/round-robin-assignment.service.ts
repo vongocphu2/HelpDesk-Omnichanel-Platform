@@ -54,9 +54,12 @@ export class RoundRobinAssignmentService {
         throw new ConflictException('Ticket đã được phân công');
       }
 
-      const scopeKey = initialTicket.team_id
+      const baseScope = initialTicket.team_id
         ? `team:${initialTicket.team_id}`
         : 'global';
+      const scopeKey = initialTicket.tenant_id
+        ? `tenant:${initialTicket.tenant_id}:${baseScope}`
+        : baseScope;
 
       // 2. Tạo trạng thái Round-robin nếu chưa có.
       await manager.query(
@@ -125,6 +128,12 @@ export class RoundRobinAssignmentService {
         .andWhere('LOWER(agent.status) = :status', {
           status: 'active',
         });
+
+      if (ticket.tenant_id) {
+        query.andWhere('agent.tenant_id = :tenantId', {
+          tenantId: ticket.tenant_id,
+        });
+      }
 
       if (ticket.team_id) {
         query.andWhere('agent.team_id = :teamId', {

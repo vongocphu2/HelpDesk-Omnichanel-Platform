@@ -7,6 +7,7 @@ import { Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, IsNull, Repository } from 'typeorm';
 import { Ticket, TicketMessage } from '../../database/entities/index.js';
+import { withTenant } from '../../database/with-tenant.js';
 import { TriageProviderService } from './triage-provider.service.js';
 import { shouldBumpPriority, TriageError } from './triage-result.js';
 import { TicketsGateway } from '../tickets/tickets.gateway.js';
@@ -57,23 +58,69 @@ export class TicketTriageService implements OnModuleInit {
     this.running = true;
     try {
       if (this.config.get<string>('ai.provider') === 'gemini') {
-        // The committed ticket is the durable intake record, including when Redis was offline.
-        const pending: Pick<Ticket, 'ticket_id' | 'ticket_code' | 'ai_input_message_id'>[] = await this.dataSource.query(`
-          SELECT t.ticket_id, t.ticket_code, t.ai_input_message_id FROM tickets t
-          WHERE t.ai_status = 'pending' AND t.status NOT IN ('resolved', 'closed')
-            AND t.auto_pilot_action IS NULL
-            AND (t.ai_next_attempt_at IS NULL OR t.ai_next_attempt_at <= now())
-            AND EXISTS (SELECT 1 FROM ticket_messages m
-              WHERE m.ticket_id = t.ticket_id AND m.sender_type = 'customer')
-          ORDER BY t.ai_next_attempt_at NULLS FIRST, t.created_at, t.ticket_id LIMIT 20
+        // Quét phục hồi theo từng Shop đang hoạt động để tương thích tuyệt đối với RLS.
+        const activeTenants: Array<{ tenant_id: string }> = await this.dataSource.query(`
+          SELECT tenant_id
+          FROM public.tenants
+          WHERE status = 'active'
+          ORDER BY tenant_id ASC
         `);
-        for (const ticket of pending) {
-          await this.queue.add(AI_JOB_TRIAGE, { ticketId: ticket.ticket_id, ticketCode: ticket.ticket_code, inputId: ticket.ai_input_message_id }, {
-            jobId: `ai-triage-${ticket.ai_input_message_id ?? ticket.ticket_id}`,
+
+        for (const tenant of activeTenants) {
+          const tenantId = tenant.tenant_id;
+          const pending = await withTenant(this.dataSource, tenantId, async (manager) => {
+            const rows: Pick<Ticket, 'ticket_id' | 'ticket_code' | 'tenant_id' | 'ai_input_message_id'>[] =
+              await manager.query(
+                `
+                  SELECT t.ticket_id, t.ticket_code, t.tenant_id, t.ai_input_message_id
+                  FROM public.tickets t
+                  WHERE t.tenant_id = $1
+                    AND t.ai_status = 'pending'
+                    AND t.status NOT IN ('resolved', 'closed')
+                    AND t.auto_pilot_action IS NULL
+                    AND (t.ai_next_attempt_at IS NULL OR t.ai_next_attempt_at <= now())
+                    AND EXISTS (
+                      SELECT 1
+                      FROM public.ticket_messages m
+                      WHERE m.ticket_id = t.ticket_id
+                        AND m.tenant_id = t.tenant_id
+                        AND m.sender_type = 'customer'
+                    )
+                  ORDER BY t.ai_next_attempt_at NULLS FIRST, t.created_at DESC, t.ticket_id ASC
+                  LIMIT 5
+                `,
+                [tenantId],
+              );
+            return rows;
           });
-          await this.tickets.update({ ticket_id: ticket.ticket_id, ai_status: 'pending', ai_input_message_id: ticket.ai_input_message_id ?? IsNull() }, {
-            ai_next_attempt_at: new Date(Date.now() + 60000),
-          });
+
+          for (const ticket of pending) {
+            await this.queue.add(
+              AI_JOB_TRIAGE,
+              {
+                tenantId,
+                ticketId: ticket.ticket_id,
+                ticketCode: ticket.ticket_code,
+                inputId: ticket.ai_input_message_id ?? null,
+              },
+              {
+                jobId: `ai-triage-${tenantId}-${ticket.ai_input_message_id ?? ticket.ticket_id}`,
+              },
+            );
+            await withTenant(this.dataSource, tenantId, async (manager) => {
+              await manager.getRepository(Ticket).update(
+                {
+                  ticket_id: ticket.ticket_id,
+                  tenant_id: tenantId,
+                  ai_status: 'pending',
+                  ai_input_message_id: ticket.ai_input_message_id ?? IsNull(),
+                },
+                {
+                  ai_next_attempt_at: new Date(Date.now() + 60000),
+                },
+              );
+            });
+          }
         }
         return;
       }

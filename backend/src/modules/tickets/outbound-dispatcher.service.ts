@@ -4,6 +4,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Ticket, TicketMessage, User } from '../../database/entities/index.js';
+import { withTenant } from '../../database/with-tenant.js';
 import { EmailService } from '../email/email.service.js';
 import { TelegramService } from '../telegram/telegram.service.js';
 import { TicketsGateway } from './tickets.gateway.js';
@@ -47,6 +48,7 @@ export class OutboundDispatcherService {
     ticketIdentifier: string,
     agentId: string | null,
     dto: SendReplyDto,
+    tenantId?: string,
   ): Promise<SendReplyResult> {
     if (!dto.content.trim()) {
       throw new BadRequestException('Nội dung phản hồi không được để trống');
@@ -56,29 +58,49 @@ export class OutboundDispatcherService {
         ticketIdentifier,
       );
 
-    const ticket = await this.ticketRepo.findOne({
-      where: isUuid
-        ? { ticket_id: ticketIdentifier }
-        : { ticket_code: ticketIdentifier },
-      relations: { channel: true, customer: true },
-    });
+    const persistReply = async (
+      ticketRepo: Repository<Ticket>,
+      messageRepo: Repository<TicketMessage>,
+    ) => {
+      const where = isUuid
+        ? { ticket_id: ticketIdentifier, ...(tenantId ? { tenant_id: tenantId } : {}) }
+        : { ticket_code: ticketIdentifier, ...(tenantId ? { tenant_id: tenantId } : {}) };
 
-    if (!ticket) {
-      throw new NotFoundException(`Không tìm thấy ticket: ${ticketIdentifier}`);
-    }
+      const ticket = await ticketRepo.findOne({
+        where,
+        relations: { channel: true, customer: true },
+      });
 
-    // Lưu tin nhắn vào database
-    const saved = this.messageRepo.create({
-      ticket_id: ticket.ticket_id,
-      sender_id: agentId,
-      sender_type: agentId === null ? 'ai' : 'agent',
-      content: dto.content,
-      is_ai_draft: dto.is_ai_draft ?? false,
-    });
-    const message = await this.messageRepo.save(saved);
+      if (!ticket) {
+        throw new NotFoundException(`Không tìm thấy ticket: ${ticketIdentifier}`);
+      }
 
-    // Phát realtime tới clients đang xem ticket này (Task 5.3)
+      // Lưu tin nhắn vào database
+      const saved = messageRepo.create({
+        ...(tenantId ? { tenant_id: tenantId } : {}),
+        ticket_id: ticket.ticket_id,
+        sender_id: agentId,
+        sender_type: agentId === null ? 'ai' : 'agent',
+        content: dto.content,
+        is_ai_draft: dto.is_ai_draft ?? false,
+      });
+      const message = await messageRepo.save(saved);
+      return { ticket, message };
+    };
+
+    const { ticket, message } =
+      tenantId && this.ticketRepo.manager?.dataSource
+        ? await withTenant(this.ticketRepo.manager.dataSource, tenantId, (manager) =>
+            persistReply(
+              manager.getRepository(Ticket),
+              manager.getRepository(TicketMessage),
+            ),
+          )
+        : await persistReply(this.ticketRepo, this.messageRepo);
+
+    // Phát realtime tới clients đang xem ticket này (Task 5.3 & 6.5 tenant-scoped)
     this.gateway.emitNewMessage({
+      ...(ticket.tenant_id ? { tenant_id: ticket.tenant_id } : {}),
       message_id: message.message_id,
       ticket_id: ticket.ticket_id,
       ticket_code: ticket.ticket_code,

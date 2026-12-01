@@ -1,3 +1,4 @@
+import { isVerifiedOrderSnapshot } from '../tickets/shop-order-lookup.js';
 import {
   BadGatewayException,
   GatewayTimeoutException,
@@ -9,6 +10,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { Ticket, TicketMessage } from '../../database/entities/index.js';
+import { withTenant } from '../../database/with-tenant.js';
 import { TriageProviderService } from './triage-provider.service.js';
 import { ConfigService } from '@nestjs/config';
 import { TriageError } from './triage-result.js';
@@ -40,45 +42,86 @@ export class SmartReplyService {
     private readonly config: ConfigService,
   ) {}
 
-  async generateDraft(ticketId: string): Promise<SmartReplyResult> {
+  async generateDraft(ticketId: string, tenantId?: string): Promise<SmartReplyResult> {
     // Chấp nhận cả UUID và mã ticket (TK-xxxx)
     const isUuid =
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
         ticketId,
       );
 
-    const ticket = await this.ticketRepo.findOne({
-      where: isUuid ? { ticket_id: ticketId } : { ticket_code: ticketId },
-      relations: { channel: true },
-    });
+    const loadContext = async (
+      ticketRepo: Repository<Ticket>,
+      messageRepo: Repository<TicketMessage>,
+    ) => {
+      const where = isUuid
+        ? { ticket_id: ticketId, ...(tenantId ? { tenant_id: tenantId } : {}) }
+        : { ticket_code: ticketId, ...(tenantId ? { tenant_id: tenantId } : {}) };
 
-    if (!ticket) {
-      throw new NotFoundException(`Không tìm thấy ticket: ${ticketId}`);
-    }
-
-    const messages = await this.messageRepo.find({
-      where: {
-        ticket_id: ticket.ticket_id,
-        sender_type: In(['customer', 'agent']),
-      },
-      order: { created_at: 'DESC', message_id: 'DESC' },
-      take: 10,
-    });
-    if (!messages.some((message) => message.sender_type === 'customer')) {
-      const latestCustomerMessage = await this.messageRepo.findOne({
-        where: { ticket_id: ticket.ticket_id, sender_type: 'customer' },
-        order: { created_at: 'DESC', message_id: 'DESC' },
+      const ticket = await ticketRepo.findOne({
+        where,
+        relations: { channel: true },
       });
-      if (latestCustomerMessage) messages.push(latestCustomerMessage);
-    }
-    const context = JSON.stringify({
-      subject: ticket.subject,
-      channel: ticket.channel?.channel_type ?? 'web',
-      messages: messages.reverse().map((message) => ({
-        sender: message.sender_type,
-        content: message.content.slice(0, 1000),
-      })),
-    });
+
+      if (!ticket) {
+        throw new NotFoundException(`Không tìm thấy ticket: ${ticketId}`);
+      }
+
+      const messages = await messageRepo.find({
+        where: {
+          ticket_id: ticket.ticket_id,
+          ...(tenantId ? { tenant_id: tenantId } : {}),
+          sender_type: In(['customer', 'agent']),
+        },
+        order: { created_at: 'DESC', message_id: 'DESC' },
+        take: 10,
+      });
+      if (!messages.some((message) => message.sender_type === 'customer')) {
+        const latestCustomerMessage = await messageRepo.findOne({
+          where: {
+            ticket_id: ticket.ticket_id,
+            ...(tenantId ? { tenant_id: tenantId } : {}),
+            sender_type: 'customer',
+          },
+          order: { created_at: 'DESC', message_id: 'DESC' },
+        });
+        if (latestCustomerMessage) messages.push(latestCustomerMessage);
+      }
+
+      const orderMetadata =
+        isVerifiedOrderSnapshot(ticket.order_metadata)
+          ? {
+              external_order_id: ticket.order_metadata.external_order_id ?? null,
+              product_name: ticket.order_metadata.product_name ?? null,
+              quantity: ticket.order_metadata.quantity ?? null,
+              total_amount: ticket.order_metadata.total_amount ?? null,
+              currency: ticket.order_metadata.currency ?? null,
+              order_status: ticket.order_metadata.order_status ?? null,
+            }
+          : null;
+
+      return {
+        ticket,
+        context: JSON.stringify({
+          subject: ticket.subject,
+          channel: ticket.channel?.channel_type ?? 'web',
+          ...(orderMetadata?.external_order_id ? { verified_order: orderMetadata } : {}),
+          messages: messages.reverse().map((message) => ({
+            sender: message.sender_type,
+            content: message.content.slice(0, 1000),
+          })),
+        }),
+      };
+    };
+
+    const { ticket, context } =
+      tenantId && this.ticketRepo.manager?.dataSource
+        ? await withTenant(this.ticketRepo.manager.dataSource, tenantId, (manager) =>
+            loadContext(
+              manager.getRepository(Ticket),
+              manager.getRepository(TicketMessage),
+            ),
+          )
+        : await loadContext(this.ticketRepo, this.messageRepo);
 
     try {
       const draft = await this.callProvider(context);

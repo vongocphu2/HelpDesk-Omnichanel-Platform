@@ -12,6 +12,7 @@ import { TelegramModule } from './modules/telegram/telegram.module.js';
 import { TelegramProcessedUpdate } from './modules/telegram/telegram-processed-update.entity.js';
 import { AuthModule } from './modules/auth/auth.module.js';
 import { IntegrationsModule } from './modules/integrations/integrations.module.js';
+import { DashboardModule } from './modules/dashboard/dashboard.module.js';
 import { AiModule } from './modules/ai/ai.module.js';
 import { KnowledgeBaseModule } from './modules/knowledge-base/knowledge-base.module.js';
 import {
@@ -89,6 +90,7 @@ import { HealthModule } from './modules/health/health.module.js';
     AiModule,
     AuthModule,
     IntegrationsModule,
+    DashboardModule,
     KnowledgeBaseModule,
   ],
 })

@@ -278,4 +278,64 @@ describe('TicketTriageService', () => {
     await service.processPendingTickets();
     expect(database.query).toHaveBeenCalledTimes(3);
   });
+
+  it('scans active tenants inside withTenant and enqueues tenantId in Gemini mode', async () => {
+    const queue = { add: vi.fn().mockResolvedValue({}) };
+    const ticketUpdate = vi.fn().mockResolvedValue({ affected: 1 });
+    const manager = {
+      query: vi
+        .fn()
+        .mockResolvedValueOnce([]) // set_config tenant A
+        .mockResolvedValueOnce([
+          {
+            ticket_id: 't-a',
+            ticket_code: 'TK-A1',
+            tenant_id: 'shop-a',
+            ai_input_message_id: 'msg-a1',
+          },
+        ])
+        .mockResolvedValueOnce([]) // set_config tenant A update
+        .mockResolvedValueOnce([]) // set_config tenant B
+        .mockResolvedValueOnce([]), // tenant B has no pending tickets
+      getRepository: vi.fn(() => ({ update: ticketUpdate })),
+    };
+    const multiTenantDb = {
+      query: vi.fn().mockResolvedValue([{ tenant_id: 'shop-a' }, { tenant_id: 'shop-b' }]),
+      transaction: vi.fn(async (work: (m: typeof manager) => Promise<unknown>) => work(manager)),
+    };
+    const geminiService = new TicketTriageService(
+      multiTenantDb as unknown as DataSource,
+      tickets as unknown as Repository<Ticket>,
+      messages as unknown as Repository<TicketMessage>,
+      openai as unknown as TriageProviderService,
+      { get: (key: string) => (key === 'ai.provider' ? 'gemini' : 0.8) } as unknown as ConfigService,
+      gateway as never,
+      queue as never,
+    );
+
+    await geminiService.processPendingTickets();
+
+    expect(multiTenantDb.query).toHaveBeenCalledWith(
+      expect.stringContaining("FROM public.tenants"),
+    );
+    expect(manager.query).toHaveBeenCalledWith(
+      "SELECT set_config('app.current_tenant_id', $1, true)",
+      ['shop-a'],
+    );
+    expect(manager.query).toHaveBeenCalledWith(
+      "SELECT set_config('app.current_tenant_id', $1, true)",
+      ['shop-b'],
+    );
+    expect(queue.add).toHaveBeenCalledWith(
+      'triage-and-autopilot',
+      {
+        tenantId: 'shop-a',
+        ticketId: 't-a',
+        ticketCode: 'TK-A1',
+        inputId: 'msg-a1',
+      },
+      { jobId: 'ai-triage-shop-a-msg-a1' },
+    );
+    expect(ticketUpdate).toHaveBeenCalledOnce();
+  });
 });

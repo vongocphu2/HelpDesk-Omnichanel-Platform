@@ -70,7 +70,12 @@ export class TicketsController {
         return {
             statusCode: HttpStatus.CREATED,
             message: 'Tạo vé yêu cầu hỗ trợ thành công!',
-            data: ticket,
+            data: {
+                ticket_id: ticket.ticket_id,
+                ticket_code: ticket.ticket_code,
+                status: ticket.status,
+                created_at: ticket.created_at,
+            },
         };
     }
 
@@ -219,8 +224,10 @@ export class TicketsController {
     @ApiResponse({ status: HttpStatus.BAD_GATEWAY, description: 'AI không trả được bản nháp.' })
     @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: 'Dịch vụ AI chưa sẵn sàng.' })
     @ApiResponse({ status: HttpStatus.GATEWAY_TIMEOUT, description: 'Dịch vụ AI phản hồi quá chậm.' })
-    async getSmartReply(@Param('id') id: string) {
-        const result = await this.smartReplyService.generateDraft(id);
+    async getSmartReply(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+        const result = request.user.tenant_id
+            ? await this.smartReplyService.generateDraft(id, request.user.tenant_id)
+            : await this.smartReplyService.generateDraft(id);
         return {
             statusCode: HttpStatus.OK,
             message: 'Tạo gợi ý câu trả lời AI thành công',
@@ -237,11 +244,11 @@ export class TicketsController {
     @UseGuards(AuthGuard, RolesGuard)
     @Roles('admin', 'manager', 'agent')
     @ApiOperation({ summary: 'Kích hoạt lại AI phân tích cảm xúc & độ khẩn cấp (Task 2.4 / Sprint 5)' })
-    async reTriageTicket(@Param('id') id: string) {
+    async reTriageTicket(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
         const { DecisionGateService } = await import('../ai/decision-gate.service.js');
         const decisionGate = this.moduleRef.get(DecisionGateService, { strict: false });
-        const ticket = await this.ticketsService.findById(id);
-        const result = await decisionGate.process(ticket.ticket_id, false);
+        const ticket = await this.ticketsService.findInboxTicket(id, request.user.tenant_id);
+        const result = await decisionGate.process(request.user.tenant_id, ticket.ticket_id);
         return {
             statusCode: HttpStatus.OK,
             message: 'Phân tích AI thành công',
@@ -270,6 +277,7 @@ export class TicketsController {
             id,
             request.user.user_id,
             { content: dto.content, is_ai_draft: dto.is_ai_draft },
+            request.user.tenant_id,
         );
         return {
             statusCode: HttpStatus.CREATED,

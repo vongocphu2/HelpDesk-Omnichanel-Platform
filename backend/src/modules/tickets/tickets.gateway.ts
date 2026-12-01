@@ -52,8 +52,9 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
       const user = await this.authService.authenticate(token);
       // Gắn user vào socket data để dùng sau
       client.data.user = user;
-      await client.join('inbox');
-      this.logger.debug(`[WS] Connected: ${client.id} user=${user.user_id} role=${user.role}`);
+      const inboxRoom = user.tenant_id ? `tenant:${user.tenant_id}` : 'inbox';
+      await client.join(inboxRoom);
+      this.logger.debug(`[WS] Connected: ${client.id} user=${user.user_id} role=${user.role} room=${inboxRoom}`);
     } catch {
       this.logger.debug(`[WS] Client ${client.id} token không hợp lệ — ngắt kết nối`);
       client.disconnect();
@@ -90,6 +91,7 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
 
   /** Phát khi có tin nhắn mới trong ticket */
   emitNewMessage(payload: {
+    tenant_id?: string;
     message_id: string;
     ticket_id: string;
     ticket_code: string;
@@ -98,14 +100,15 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
     created_at: Date;
     is_ai_draft: boolean;
   }): void {
+    const inboxRoom = payload.tenant_id ? `tenant:${payload.tenant_id}` : 'inbox';
     this.server
-      .to([`ticket:${payload.ticket_id}`, 'inbox'])
+      .to([`ticket:${payload.ticket_id}`, inboxRoom])
       .emit('message:new', payload);
-
   }
 
   /** Phát khi ticket được cập nhật (status, priority, assign) */
   emitTicketUpdated(payload: {
+    tenant_id?: string;
     ticket_id: string;
     ticket_code: string;
     status?: string;
@@ -113,23 +116,24 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
     is_urgent_bumped?: boolean;
     assigned_agent_id?: string | null;
   }): void {
+    const inboxRoom = payload.tenant_id ? `tenant:${payload.tenant_id}` : 'inbox';
     this.server
-      .to([`ticket:${payload.ticket_id}`, 'inbox'])
+      .to([`ticket:${payload.ticket_id}`, inboxRoom])
       .emit('ticket:updated', payload);
-
   }
 
   /** Phát khi AI Triage hoàn tất */
   emitTriageCompleted(payload: {
+    tenant_id?: string;
     ticket_id: string;
     ticket_code: string;
     sentiment_label: string | null;
     urgency_score: number | null;
     is_urgent_bumped: boolean;
   }): void {
+    const inboxRoom = payload.tenant_id ? `tenant:${payload.tenant_id}` : 'inbox';
     this.server
-      .to([`ticket:${payload.ticket_id}`, 'inbox'])
+      .to([`ticket:${payload.ticket_id}`, inboxRoom])
       .emit('triage:completed', payload);
-
   }
 }

@@ -147,4 +147,38 @@ describe('TicketsGateway', () => {
     expect(leaveMock).toHaveBeenCalledWith('ticket:ticket-uuid-004');
   });
 
+  it('scopes Socket.IO inbox rooms and broadcasts by tenant_id when present', async () => {
+    const { gateway, authService, toMock, emitMock } = setup();
+    authService.authenticate.mockResolvedValueOnce({
+      user_id: 'agent-shop-a',
+      role: 'agent',
+      tenant_id: 'shop-a',
+    });
+    const client = {
+      id: 'socket-a',
+      handshake: { auth: { token: 'token-a' }, query: {}, headers: {} },
+      data: {},
+      join: vi.fn(),
+      disconnect: vi.fn(),
+    };
+
+    await gateway.handleConnection(client as never);
+    expect(client.join).toHaveBeenCalledWith('tenant:shop-a');
+    expect(client.join).not.toHaveBeenCalledWith('inbox');
+
+    gateway.emitTriageCompleted({
+      tenant_id: 'shop-a',
+      ticket_id: 'ticket-a1',
+      ticket_code: 'TK-A1',
+      sentiment_label: 'frustrated',
+      urgency_score: 0.9,
+      is_urgent_bumped: true,
+    });
+    expect(toMock).toHaveBeenCalledWith(['ticket:ticket-a1', 'tenant:shop-a']);
+    expect(emitMock).toHaveBeenCalledWith(
+      'triage:completed',
+      expect.objectContaining({ tenant_id: 'shop-a', ticket_id: 'ticket-a1' }),
+    );
+  });
+
 });
