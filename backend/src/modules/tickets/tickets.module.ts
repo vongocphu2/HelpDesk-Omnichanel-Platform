@@ -10,9 +10,12 @@ import {
 } from '../../database/entities/index.js';
 import { TicketsService } from './tickets.service.js';
 import { TicketsController } from './tickets.controller.js';
+import { AuthModule } from '../auth/auth.module.js';
+import { RoundRobinAssignmentService } from './round-robin-assignment.service.js';
 
 @Module({
     imports: [
+        AuthModule,
         TypeOrmModule.forFeature([
             Ticket,
             User,
@@ -23,7 +26,7 @@ import { TicketsController } from './tickets.controller.js';
         ]),
     ],
     controllers: [TicketsController],
-    providers: [TicketsService],
-    exports: [TicketsService],
+    providers: [TicketsService, RoundRobinAssignmentService],
+    exports: [TicketsService, RoundRobinAssignmentService],
 })
 export class TicketsModule { }

@@ -54,11 +54,20 @@ const settingsTabs = [
 
 const initialMembers = [
   {
+    id: "np",
+    name: "Võ Ngọc Phú",
+    email: "vongocphu136@gmail.com",
+    initials: "NP",
+    role: "Quản trị viên",
+    status: "Đang hoạt động",
+    color: "mint",
+  },
+  {
     id: "hp",
     name: "Võ Hồng Phúc",
     email: "hongphuc@helpdesk.com",
     initials: "HP",
-    role: "Quản trị viên",
+    role: "Nhân viên CSKH",
     status: "Đang hoạt động",
     color: "lilac",
   },
@@ -67,7 +76,7 @@ const initialMembers = [
     name: "Võ Thị Thu Lộc",
     email: "votthuloc@dtu.edu.vn",
     initials: "TL",
-    role: "Nhân viên CSKH",
+    role: "Quản lý CSKH",
     status: "Đang hoạt động",
     color: "peach",
   },
@@ -79,15 +88,6 @@ const initialMembers = [
     role: "Nhân viên CSKH",
     status: "Đang hoạt động",
     color: "blue",
-  },
-  {
-    id: "np",
-    name: "Võ Ngọc Phú",
-    email: "vongocphu136@gmail.com",
-    initials: "NP",
-    role: "Nhân viên CSKH",
-    status: "Đang hoạt động",
-    color: "mint",
   },
 ];
 
@@ -165,13 +165,23 @@ function makeInitials(name) {
     .toLocaleUpperCase("vi-VN");
 }
 
-function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
+function mapRoleLabel(roleInput) {
+  const key = String(roleInput || "admin").toLowerCase();
+  if (key === "admin" || key === "quản trị viên") return "Quản trị viên";
+  if (key === "manager" || key === "quản lý" || key === "quản lý cskh") return "Quản lý CSKH";
+  return "Nhân viên CSKH";
+}
+
+function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUser }) {
+  const roleKey = String(currentUser?.role || "admin").toLowerCase();
+  const isAgent = roleKey === "agent" || roleKey === "nhân viên cskh";
+  const isManager = roleKey === "manager" || roleKey === "quản lý cskh";
   const [activeTab, setActiveTab] = useState(defaultTab);
   const currentPasswordRef = useRef(null);
   const [profile, setProfile] = useState({
-    name: "Võ Hồng Phúc",
-    email: "hongphuc@helpdesk.com",
-    role: "Quản trị viên",
+    name: currentUser?.full_name || currentUser?.name || "Võ Ngọc Phú",
+    email: currentUser?.email || "vongocphu136@gmail.com",
+    role: currentUser?.roleLabel || mapRoleLabel(currentUser?.role),
   });
   const [avatar, setAvatar] = useState("");
   const [passwords, setPasswords] = useState({
@@ -199,8 +209,24 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
   });
 
   useEffect(() => {
-    setActiveTab(defaultTab);
-  }, [defaultTab]);
+    if (currentUser) {
+      setProfile({
+        name: currentUser.full_name || currentUser.name || "Võ Ngọc Phú",
+        email: currentUser.email || "vongocphu136@gmail.com",
+        role: currentUser.roleLabel || mapRoleLabel(currentUser.role),
+      });
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (isAgent && ["team", "channels", "workspace"].includes(defaultTab)) {
+      setActiveTab("profile");
+    } else if (isManager && ["channels", "workspace"].includes(defaultTab)) {
+      setActiveTab("profile");
+    } else {
+      setActiveTab(defaultTab);
+    }
+  }, [defaultTab, isAgent, isManager]);
 
   useEffect(() => {
     if (!focusPassword || activeTab !== "profile") return undefined;
@@ -291,7 +317,12 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
     );
   };
 
-  const activeTabDetails = settingsTabs.find((tab) => tab.id === activeTab);
+  const visibleSettingsTabs = isAgent
+    ? settingsTabs.filter((tab) => !["team", "channels", "workspace"].includes(tab.id))
+    : isManager
+      ? settingsTabs.filter((tab) => !["channels", "workspace"].includes(tab.id))
+      : settingsTabs;
+  const activeTabDetails = visibleSettingsTabs.find((tab) => tab.id === activeTab) ?? visibleSettingsTabs[0];
 
   return (
     <div className="settings-page">
@@ -299,7 +330,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
         <div>
           <span className="settings-eyebrow">KHÔNG GIAN LÀM VIỆC</span>
           <h1>Cài đặt</h1>
-          <p>Quản lý tài khoản, nhóm hỗ trợ và cách HelpDesk vận hành.</p>
         </div>
         <span className="settings-workspace-badge">
           <Building2 size={14} /> HelpDesk
@@ -312,7 +342,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
           role="tablist"
           aria-label="Danh mục cài đặt"
         >
-          {settingsTabs.map(({ id, label, description, icon: Icon }) => (
+          {visibleSettingsTabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
@@ -333,7 +363,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               </span>
               <span className="settings-tab-copy">
                 <strong>{label}</strong>
-                <small>{description}</small>
               </span>
               <ChevronRight className="settings-tab-arrow" size={15} />
             </button>
@@ -348,7 +377,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
           <header className="settings-section-heading">
             <div>
               <h2>{activeTabDetails?.label}</h2>
-              <p>{activeTabDetails?.description}</p>
             </div>
             {savedMessage && (
               <span
@@ -374,7 +402,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                 <div className="settings-card-heading">
                   <div>
                     <h3>Thông tin cá nhân</h3>
-                    <p>Thông tin hiển thị với nhóm của bạn.</p>
                   </div>
                 </div>
                 <div className="settings-profile-main">
@@ -382,6 +409,8 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                     <span className="settings-avatar-preview">
                       {avatar ? (
                         <img src={avatar} alt="Avatar hồ sơ" />
+                      ) : profile.name === "Võ Ngọc Phú" ? (
+                        "NP"
                       ) : profile.name === "Võ Hồng Phúc" ? (
                         "HP"
                       ) : (
@@ -396,7 +425,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                         onChange={updateAvatar}
                       />
                     </label>
-                    <small>PNG hoặc JPG</small>
                   </div>
                   <div className="settings-profile-fields">
                     <label className="settings-field">
@@ -425,7 +453,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                       <span className="settings-role-field">
                         <ShieldCheck size={15} />
                         <input value={profile.role} readOnly />
-                        <span>Quyền quản trị</span>
                       </span>
                     </label>
                   </div>
@@ -435,7 +462,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                 <div className="settings-card-heading settings-password-heading">
                   <div>
                     <h3>Mật khẩu</h3>
-                    <p>Để trống nếu bạn chưa muốn đổi mật khẩu.</p>
                   </div>
                   <KeyRound size={17} />
                 </div>
@@ -487,9 +513,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                   </label>
                 </div>
                 <footer className="settings-card-footer">
-                  <span>
-                    Thay đổi sẽ áp dụng cho phiên đăng nhập tiếp theo.
-                  </span>
+                  <span />
                   <button className="settings-save-button" type="submit">
                     <Check size={15} /> Lưu thay đổi
                   </button>
@@ -503,14 +527,20 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               <div className="settings-card-heading settings-team-heading">
                 <div>
                   <h3>Thành viên workspace</h3>
-                  <p>{members.length} thành viên có quyền truy cập HelpDesk.</p>
+                  {isManager && (
+                    <p style={{ fontSize: "12px", color: "#6b7280", marginTop: "4px" }}>
+                      Chế độ Quản lý CSKH: Xem danh sách đội ngũ hỗ trợ (Chỉ Quản trị viên mới được thêm/xóa hoặc đổi vai trò).
+                    </p>
+                  )}
                 </div>
-                <button
-                  className="settings-primary-button"
-                  onClick={() => setMemberModal(true)}
-                >
-                  <Plus size={15} /> Thêm thành viên mới
-                </button>
+                {!isManager && !isAgent && (
+                  <button
+                    className="settings-primary-button"
+                    onClick={() => setMemberModal(true)}
+                  >
+                    <Plus size={15} /> Thêm thành viên mới
+                  </button>
+                )}
               </div>
               <div className="settings-team-table-wrap">
                 <table className="settings-team-table">
@@ -544,6 +574,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                           <label className="settings-role-select-wrap">
                             <select
                               aria-label={`Vai trò ${member.name}`}
+                              disabled={isManager || isAgent}
                               value={member.role}
                               onChange={(event) =>
                                 setMembers((current) =>
@@ -556,6 +587,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                               }
                             >
                               <option>Quản trị viên</option>
+                              <option>Quản lý CSKH</option>
                               <option>Nhân viên CSKH</option>
                             </select>
                             <ChevronRight size={13} />
@@ -574,13 +606,19 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                           </span>
                         </td>
                         <td>
-                          <button
-                            className="settings-icon-button settings-remove-member"
-                            aria-label={`Xóa ${member.name}`}
-                            onClick={() => setMemberToDelete(member.id)}
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          {!isManager && !isAgent ? (
+                            <button
+                              className="settings-icon-button settings-remove-member"
+                              aria-label={`Xóa ${member.name}`}
+                              onClick={() => setMemberToDelete(member.id)}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          ) : (
+                            <span style={{ fontSize: "11px", color: "#9ca3af" }}>
+                              Chỉ xem
+                            </span>
+                          )}
                         </td>
                       </tr>
                     ))}
@@ -596,7 +634,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                 <div className="settings-card-heading">
                   <div>
                     <h3>Kênh tiếp nhận</h3>
-                    <p>Bật hoặc tắt các kênh khách hàng có thể gửi yêu cầu.</p>
                   </div>
                 </div>
                 <div className="settings-option-list">
@@ -611,7 +648,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                         </span>
                         <span className="settings-option-copy">
                           <strong>{channel.name}</strong>
-                          <small>{channel.detail}</small>
                         </span>
                         <span
                           className={
@@ -650,7 +686,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               <div className="settings-card-heading">
                 <div>
                   <h3>Tùy chọn thông báo</h3>
-                  <p>Chọn các sự kiện sẽ gửi thông báo cho bạn.</p>
                 </div>
               </div>
               <div className="settings-option-list">
@@ -664,7 +699,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                     </span>
                     <span className="settings-option-copy">
                       <strong>{notification.title}</strong>
-                      <small>{notification.detail}</small>
                     </span>
                     <button
                       type="button"
@@ -697,7 +731,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               <div className="settings-card-heading">
                 <div>
                   <h3>Thông tin workspace</h3>
-                  <p>Cấu hình chung cho không gian làm việc của bạn.</p>
                 </div>
               </div>
               <div className="settings-workspace-fields">
@@ -851,6 +884,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                     }
                   >
                     <option>Nhân viên CSKH</option>
+                    <option>Quản lý CSKH</option>
                     <option>Quản trị viên</option>
                   </select>
                 </label>
