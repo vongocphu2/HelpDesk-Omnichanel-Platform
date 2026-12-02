@@ -11,23 +11,13 @@ import {
   YAxis,
 } from "recharts";
 
-const ticketsByDay = [
-  { day: "T2", tickets: 38 },
-  { day: "T3", tickets: 56 },
-  { day: "T4", tickets: 45 },
-  { day: "T5", tickets: 70 },
-  { day: "T6", tickets: 60 },
-  { day: "T7", tickets: 83 },
-  { day: "CN", tickets: 68 },
-];
+const sourceColors = ["#32805d", "#dc9454", "#5685a0"];
 
-const messageSources = [
-  { name: "Web", value: 46, color: "#32805d" },
-  { name: "Email", value: 34, color: "#dc9454" },
-  { name: "Telegram", value: 20, color: "#5685a0" },
-];
+export function PerformanceChart({ data = [], darkMode = false }) {
+  const chartData = Array.isArray(data) ? data : [];
+  const axisColor = darkMode ? "#9eafa3" : "#929c95";
+  const gridColor = darkMode ? "#34443a" : "#edf0ed";
 
-export function PerformanceChart() {
   return (
     <section className="panel chart-panel">
       <div className="panel-heading">
@@ -44,51 +34,63 @@ export function PerformanceChart() {
         </span>
       </div>
       <div className="dashboard-bar-chart">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart
-            data={ticketsByDay}
-            margin={{ top: 5, right: 5, left: -20, bottom: 0 }}
-          >
-            <CartesianGrid
-              vertical={false}
-              stroke="#edf0ed"
-              strokeDasharray="3 4"
-            />
-            <XAxis
-              dataKey="day"
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: "#929c95", fontSize: 9 }}
-            />
-            <YAxis
-              allowDecimals={false}
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: "#929c95", fontSize: 8 }}
-            />
-            <Tooltip
-              cursor={{ fill: "#f1f6f2" }}
-              contentStyle={{
-                border: "1px solid #e5ebe5",
-                borderRadius: 6,
-                fontSize: 10,
-              }}
-              formatter={(value) => [`${value} ticket`, "Số lượng"]}
-            />
-            <Bar
-              dataKey="tickets"
-              fill="#32805d"
-              maxBarSize={34}
-              radius={[4, 4, 0, 0]}
-            />
-          </BarChart>
-        </ResponsiveContainer>
+        {chartData.length ? (
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart
+              data={chartData}
+              margin={{ top: 5, right: 5, left: -20, bottom: 0 }}
+            >
+              <CartesianGrid
+                vertical={false}
+                stroke={gridColor}
+                strokeDasharray="3 4"
+              />
+              <XAxis
+                dataKey="day"
+                axisLine={false}
+                tickLine={false}
+                tick={{ fill: axisColor, fontSize: 9 }}
+              />
+              <YAxis
+                allowDecimals={false}
+                axisLine={false}
+                tickLine={false}
+                tick={{ fill: axisColor, fontSize: 8 }}
+              />
+              <Tooltip
+                cursor={{ fill: darkMode ? "#26372c" : "#f1f6f2" }}
+                contentStyle={{
+                  border: `1px solid ${gridColor}`,
+                  borderRadius: 6,
+                  fontSize: 10,
+                  background: darkMode ? "#19261e" : "#fff",
+                  color: darkMode ? "#e1ebe4" : "#344039",
+                }}
+                formatter={(value) => [`${value} ticket`, "Số lượng"]}
+              />
+              <Bar
+                dataKey="tickets"
+                fill="#32805d"
+                maxBarSize={34}
+                radius={[4, 4, 0, 0]}
+              />
+            </BarChart>
+          </ResponsiveContainer>
+        ) : (
+          <p className="chart-empty-state">Chưa có dữ liệu thống kê.</p>
+        )}
       </div>
     </section>
   );
 }
 
-export function MessageSourceChart() {
+export function MessageSourceChart({ data = [], darkMode = false }) {
+  const sources = (Array.isArray(data) ? data : []).map((source, index) => ({
+    ...source,
+    color: source.color || sourceColors[index % sourceColors.length],
+  }));
+  const gridColor = darkMode ? "#34443a" : "#e5ebe5";
+
   return (
     <section className="panel source-panel">
       <div className="panel-heading">
@@ -99,47 +101,55 @@ export function MessageSourceChart() {
       </div>
       <div className="source-chart-layout">
         <div className="source-pie-wrap">
-          <ResponsiveContainer width="100%" height="100%">
-            <PieChart>
-              <Pie
-                data={messageSources}
-                dataKey="value"
-                nameKey="name"
-                innerRadius="62%"
-                outerRadius="88%"
-                paddingAngle={3}
-                stroke="none"
-              >
-                {messageSources.map((source) => (
-                  <Cell key={source.name} fill={source.color} />
-                ))}
-              </Pie>
-              <Tooltip
-                contentStyle={{
-                  border: "1px solid #e5ebe5",
-                  borderRadius: 6,
-                  fontSize: 10,
-                }}
-                formatter={(value) => [`${value}%`, "Tỷ lệ"]}
-              />
-            </PieChart>
-          </ResponsiveContainer>
+          {sources.length > 0 ? (
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={sources}
+                  dataKey="value"
+                  nameKey="name"
+                  innerRadius="62%"
+                  outerRadius="88%"
+                  paddingAngle={3}
+                  stroke="none"
+                >
+                  {sources.map((source) => (
+                    <Cell key={source.name} fill={source.color} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{
+                    border: `1px solid ${gridColor}`,
+                    borderRadius: 6,
+                    fontSize: 10,
+                    background: darkMode ? "#19261e" : "#fff",
+                    color: darkMode ? "#e1ebe4" : "#344039",
+                  }}
+                  formatter={(value) => [`${value}%`, "Tỷ lệ"]}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          ) : null}
           <div className="source-pie-center">
-            <strong>100%</strong>
-            <span>Tổng số</span>
+            <strong>{sources.length ? "100%" : "—"}</strong>
+            <span>{sources.length ? "Tổng số" : "Chưa có dữ liệu"}</span>
           </div>
         </div>
-        <div className="source-legend">
-          {messageSources.map((source) => (
-            <div className="source-legend-row" key={source.name}>
-              <span className="source-legend-name">
-                <i style={{ backgroundColor: source.color }} />
-                {source.name}
-              </span>
-              <strong>{source.value}%</strong>
-            </div>
-          ))}
-        </div>
+        {sources.length > 0 ? (
+          <div className="source-legend">
+            {sources.map((source) => (
+              <div className="source-legend-row" key={source.name}>
+                <span className="source-legend-name">
+                  <i style={{ backgroundColor: source.color }} />
+                  {source.name}
+                </span>
+                <strong>{source.value}%</strong>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="chart-empty-state">Chưa có dữ liệu kênh.</p>
+        )}
       </div>
     </section>
   );

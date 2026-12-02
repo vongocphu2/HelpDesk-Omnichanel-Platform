@@ -750,6 +750,18 @@ p {
   color: #929c95;
   font-size: 8px;
 }
+.chart-empty-state {
+  display: grid;
+  min-height: 100%;
+  margin: 0;
+  place-items: center;
+  color: #7d8981;
+  font-size: 12px;
+  text-align: center;
+}
+.dashboard-bar-chart .chart-empty-state {
+  min-height: 165px;
+}
 .source-legend {
   display: grid;
   gap: 13px;
@@ -4638,6 +4650,10 @@ tbody tr:hover td {
 .app-shell-dark .settings-member-cell strong {
   color: #e2ebe5;
 }
+.app-shell-dark .source-pie-center strong,
+.app-shell-dark .chart-empty-state {
+  color: #a7b6ac;
+}
 .app-shell-dark .inbox-queue,
 .app-shell-dark .customer-details,
 .app-shell-dark .conversation-header,
@@ -6137,6 +6153,42 @@ tbody tr:hover td {
 .app-shell-dark .ticket-detail-panel-row strong {
   color: #dce7df;
 }
+.order-card .order-items {
+  display: grid;
+  gap: 9px;
+  margin: 10px 0 0;
+  padding: 10px 0 0;
+  border-top: 1px solid #edf1ee;
+  list-style: none;
+}
+.order-items li,
+.order-items li > span {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.order-items li > span {
+  flex-direction: column;
+}
+.order-items strong {
+  font-size: 10px;
+}
+.order-items small,
+.order-empty {
+  color: #718078;
+  font-size: 10px;
+}
+.order-empty {
+  margin: 10px 0 0;
+}
+.app-shell-dark .order-card .order-items {
+  border-top-color: rgb(148 163 154 / 16%);
+}
+.app-shell-dark .order-items small,
+.app-shell-dark .order-empty {
+  color: #9eafa3;
+}
 .app-shell-dark .ticket-detail-assign-select {
   background: #152019;
   border-color: rgb(148 163 154 / 22%);
@@ -6769,6 +6821,37 @@ tbody tr:hover td {
 .ai-triage-details p { margin: 10px 0 0; line-height: 1.6; font-size: 13px; overflow-wrap: anywhere; }
 .ai-model-name { color: #64748b; }
 .ticket-priority-urgent { background: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; }
+.urgent-flag {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  padding: 3px 6px;
+  border: 1px solid #fecaca;
+  border-radius: 999px;
+  background: #fef2f2;
+  color: #b91c1c;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.app-shell-dark .urgent-flag {
+  border-color: #7f1d1d;
+  background: #3b1717;
+  color: #fca5a5;
+}
+.settings-channel-status {
+  margin: 12px 0 0;
+  padding: 12px;
+  border: 1px solid #e3ebe5;
+  border-radius: 8px;
+  color: #607066;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.app-shell-dark .settings-channel-status {
+  border-color: rgb(148 163 154 / 20%);
+  color: #b6c4bb;
+}
 .ticket-copy .unified-sentiment { width: fit-content; }
 .app-shell-dark .ai-triage-details p { color: #d4dfd8; }
 .app-shell-dark .ai-bump-label { color: #fca5a5; }

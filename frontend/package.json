@@ -9,6 +9,7 @@
     "test:sprint5": "node scripts/test-sprint5-live.mjs",
     "dev": "vite",
     "build": "vite build",
+    "build:widget": "node scripts/build-widget.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
