@@ -390,6 +390,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           customer.user_id,
           description,
           manager,
+          context?.channelId,
         );
         if (threaded) {
           await repo.update(

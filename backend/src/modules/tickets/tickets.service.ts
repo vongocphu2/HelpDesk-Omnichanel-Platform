@@ -410,6 +410,7 @@ export class TicketsService {
     fromEmail: string,
     content: string,
     manager: EntityManager,
+    channelId?: string,
   ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
     const ticketRepo = manager.getRepository(Ticket);
     const ticket = await ticketRepo.findOne({
@@ -417,6 +418,12 @@ export class TicketsService {
       lock: { mode: 'pessimistic_write' },
     });
     if (!ticket?.customer_id) return null;
+    if (channelId && ticket.channel_id !== channelId) {
+      this.logger.warn(
+        `Email trả lời [${ticketCode}] thuộc channel ${ticket.channel_id}, không khớp channel nhận ${channelId} — bỏ qua nối hội thoại`,
+      );
+      return null;
+    }
 
     const customer = await manager
       .getRepository(User)
@@ -488,6 +495,7 @@ export class TicketsService {
     customerId: string,
     content: string,
     manager: EntityManager,
+    channelId?: string,
   ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
     const ticketRepo = manager.getRepository(Ticket);
     const codeMatch = /\[\s*(TK-\d{4,})\s*\]|\b(TK-\d{4,})\b/i.exec(content);
@@ -495,17 +503,20 @@ export class TicketsService {
 
     let activeTicket: Ticket | null = null;
     if (explicitCode) {
-      activeTicket = await ticketRepo
+      const qb = ticketRepo
         .createQueryBuilder('ticket')
         .innerJoin('ticket.channel', 'channel')
         .setLock('pessimistic_write')
         .where('ticket.customer_id = :customerId', { customerId })
         .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
-        .andWhere('ticket.ticket_code = :code', { code: explicitCode })
-        .getOne();
+        .andWhere('ticket.ticket_code = :code', { code: explicitCode });
+      if (channelId) {
+        qb.andWhere('ticket.channel_id = :channelId', { channelId });
+      }
+      activeTicket = await qb.getOne();
     } else {
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-      activeTicket = await ticketRepo
+      const qb = ticketRepo
         .createQueryBuilder('ticket')
         .innerJoin('ticket.channel', 'channel')
         .setLock('pessimistic_write')
@@ -515,8 +526,11 @@ export class TicketsService {
           ongoingStatuses: ['open', 'pending'],
         })
         .andWhere('ticket.created_at >= :since', { since: twoHoursAgo })
-        .orderBy('ticket.created_at', 'DESC')
-        .getOne();
+        .orderBy('ticket.created_at', 'DESC');
+      if (channelId) {
+        qb.andWhere('ticket.channel_id = :channelId', { channelId });
+      }
+      activeTicket = await qb.getOne();
     }
 
     if (!activeTicket) return null;

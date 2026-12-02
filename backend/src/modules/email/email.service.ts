@@ -345,6 +345,7 @@ private async processEmailWithTransaction(
         stripQuotedReply(email.content) ||
           'Khách hàng gửi email trả lời không có nội dung.',
         manager,
+        options?.channelId,
       );
       if (reply) {
         await processedRepo.update(
@@ -506,7 +507,7 @@ private async processEmailWithTransaction(
         );
       }
 
-      // 2. Fallback hộp thư .env: bắt buộc có ánh xạ rõ ràng EMAIL_TENANT_ID (+ channel thuộc tenant) khi chạy DB thật
+      // 2. Fallback hộp thư .env: bắt buộc ánh xạ rõ ràng cả EMAIL_TENANT_ID và EMAIL_CHANNEL_ID khi chạy DB thật
       const host = this.configService.get<string>('EMAIL_IMAP_HOST');
       const user = this.configService.get<string>('EMAIL_USER');
       if (
@@ -524,9 +525,9 @@ private async processEmailWithTransaction(
           const envChannelId =
             this.configService.get<string>('EMAIL_CHANNEL_ID')?.trim();
 
-          if (!envTenantId) {
+          if (!envTenantId || !envChannelId) {
             console.error(
-              `[EMAIL AUTO CHECK] Hộp thư .env (${user}) thiếu ánh xạ EMAIL_TENANT_ID; bỏ qua đồng bộ.`,
+              `[EMAIL AUTO CHECK] Hộp thư .env (${user}) thiếu ánh xạ EMAIL_TENANT_ID hoặc EMAIL_CHANNEL_ID; bỏ qua đồng bộ.`,
             );
           } else {
             const mappedChannel = await withTenant(
@@ -534,14 +535,12 @@ private async processEmailWithTransaction(
               envTenantId,
               (manager) =>
                 manager.getRepository(Channel).findOne({
-                  where: envChannelId
-                    ? { channel_id: envChannelId, channel_type: 'email' }
-                    : { channel_type: 'email' },
+                  where: { channel_id: envChannelId, channel_type: 'email' },
                 }),
             );
             if (!mappedChannel) {
               console.error(
-                `[EMAIL AUTO CHECK] Không tìm thấy channel email thuộc tenant ${envTenantId} cho hộp thư .env (${user}); bỏ qua đồng bộ.`,
+                `[EMAIL AUTO CHECK] Channel email ${envChannelId} không thuộc tenant ${envTenantId} cho hộp thư .env (${user}); bỏ qua đồng bộ.`,
               );
             } else {
               await this.syncMailbox(undefined, {
