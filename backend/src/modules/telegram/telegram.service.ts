@@ -9,8 +9,15 @@ import { isEmail } from 'class-validator';
 import { DataSource } from 'typeorm';
 
 import { Role, User } from '../../database/entities/index.js';
+import { withTenant } from '../../database/with-tenant.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { TelegramProcessedUpdate } from './telegram-processed-update.entity.js';
+
+export interface TelegramUpdateContext {
+  botToken?: string;
+  tenantId?: string;
+  channelId?: string;
+}
 
 interface TelegramUpdate {
   update_id: number;
@@ -187,7 +194,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async handleUpdate(update: TelegramUpdate): Promise<void> {
+  async handleUpdate(
+    update: TelegramUpdate,
+    context?: TelegramUpdateContext,
+  ): Promise<void> {
     const message = update.message;
 
     if (!message?.text) {
@@ -198,13 +208,16 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     this.logger.log(
       `Telegram update_id=${update.update_id}, ` +
         `message_id=${message.message_id}, ` +
-        `chat_id=${message.chat.id}`,
+        `chat_id=${message.chat.id}` +
+        (context?.channelId ? `, channel_id=${context.channelId}` : '') +
+        (context?.tenantId ? `, tenant_id=${context.tenantId}` : ''),
     );
-    await this.createTicketFromTelegram(update);
+    await this.createTicketFromTelegram(update, context);
   }
 
   private async createTicketFromTelegram(
     update: TelegramUpdate,
+    context?: TelegramUpdateContext,
   ): Promise<void> {
     const message = update.message;
 
@@ -214,7 +227,9 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     // Phản hồi chào mừng khi người dùng gửi lệnh /start
     if (text.startsWith('/start')) {
-      const token = this.configService.get<string>('TELEGRAM_BOT_TOKEN');
+      const token =
+        context?.botToken?.trim() ||
+        this.configService.get<string>('TELEGRAM_BOT_TOKEN');
       if (token && message.chat.id) {
         void this.sendTelegramMessage(
           token,
@@ -288,14 +303,16 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
 
     const telegramUserIdText = String(telegramUserId);
 
-    const created = await this.dataSource.transaction(async (manager) => {
+    const runInTransaction = async (manager: import('typeorm').EntityManager) => {
       const repo = manager.getRepository(TelegramProcessedUpdate);
 
-      // Chỉ một transaction được quyền xử lý một update_id (Deduplication).
+      // Chỉ một transaction được quyền xử lý một update_id theo từng tenant + channel (Deduplication).
       const inserted = await repo
         .createQueryBuilder()
         .insert()
         .values({
+          ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
+          channelId: context?.channelId ?? null,
           updateId: String(update.update_id),
           chatId: String(message.chat.id),
           messageId: String(message.message_id),
@@ -316,7 +333,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       const userRepo = manager.getRepository(User);
 
       let customer = await userRepo.findOne({
-        where: { telegram_user_id: telegramUserIdText },
+        where: {
+          telegram_user_id: telegramUserIdText,
+          ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
+        },
       });
 
       if (!customer) {
@@ -336,6 +356,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           .createQueryBuilder()
           .insert()
           .values({
+            ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
             full_name: senderName,
             email: null,
             telegram_user_id: telegramUserIdText,
@@ -351,7 +372,10 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           .execute();
 
         customer = await userRepo.findOne({
-          where: { telegram_user_id: telegramUserIdText },
+          where: {
+            telegram_user_id: telegramUserIdText,
+            ...(context?.tenantId ? { tenant_id: context.tenantId } : {}),
+          },
         });
       }
 
@@ -366,6 +390,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
           customer.user_id,
           description,
           manager,
+          context?.channelId,
         );
         if (threaded) {
           await repo.update(
@@ -393,6 +418,7 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
         },
         manager,
         customer.user_id,
+        context?.channelId,
       );
 
       await repo.update(
@@ -409,13 +435,20 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
       );
 
       return { kind: 'created' as const, ticket };
-    });
+    };
+
+    const created = context?.tenantId
+      ? await withTenant(this.dataSource, context.tenantId, runInTransaction)
+      : await this.dataSource.transaction(runInTransaction);
+
     if (created?.kind === 'reply') {
       this.ticketsService.publishCustomerReply(created.ticket, created.message);
     } else if (created?.kind === 'created') {
       this.ticketsService.publishCreatedTicket(created.ticket);
       // Acknowledge only after the intake transaction commits.
-      const botToken = this.configService.get<string>('TELEGRAM_BOT_TOKEN');
+      const botToken =
+        context?.botToken?.trim() ||
+        this.configService.get<string>('TELEGRAM_BOT_TOKEN');
       if (botToken && message.chat.id) {
         void this.sendTelegramMessage(
           botToken,

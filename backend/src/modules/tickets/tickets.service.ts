@@ -204,10 +204,11 @@ export class TicketsService {
     dto: CreateTicketDto,
     manager?: EntityManager,
     telegramCustomerId?: string,
+    channelId?: string,
   ): Promise<Ticket> {
     if (!manager) {
       const created = await this.ticketRepo.manager.transaction((transactionManager) =>
-        this.createFromWebForm(dto, transactionManager, telegramCustomerId),
+        this.createFromWebForm(dto, transactionManager, telegramCustomerId, channelId),
       );
       this.publishCreatedTicket(created);
       return created;
@@ -290,13 +291,38 @@ export class TicketsService {
       }
     }
 
-    // 2. Tìm hoặc tạo kênh tiếp nhận
+    // 2. Tìm đúng channel theo channelId (nếu có) và xác minh thuộc tenant, hoặc fallback getOrCreateChannel
     const channelType = dto.channel_type || 'web';
 
-    const channel = await this.getOrCreateChannel(
-      channelType,
-      manager,
-    );
+    let channel: Channel;
+    if (channelId) {
+      const targetChannel = await manager.getRepository(Channel).findOne({
+        where: { channel_id: channelId },
+      });
+      if (!targetChannel) {
+        throw new NotFoundException(`Không tìm thấy kênh tiếp nhận: ${channelId}`);
+      }
+      if (targetChannel.channel_type !== channelType) {
+        throw new BadRequestException(
+          `Kênh ${channelId} không khớp loại ${channelType}`,
+        );
+      }
+      if (
+        customer.tenant_id &&
+        targetChannel.tenant_id &&
+        targetChannel.tenant_id !== customer.tenant_id
+      ) {
+        throw new ConflictException(
+          `Kênh ${channelId} không thuộc Shop của khách hàng`,
+        );
+      }
+      channel = targetChannel;
+    } else {
+      channel = await this.getOrCreateChannel(
+        channelType,
+        manager,
+      );
+    }
 
     // 3. Sinh mã Ticket
     const ticketCode =
@@ -384,6 +410,7 @@ export class TicketsService {
     fromEmail: string,
     content: string,
     manager: EntityManager,
+    channelId?: string,
   ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
     const ticketRepo = manager.getRepository(Ticket);
     const ticket = await ticketRepo.findOne({
@@ -391,6 +418,12 @@ export class TicketsService {
       lock: { mode: 'pessimistic_write' },
     });
     if (!ticket?.customer_id) return null;
+    if (channelId && ticket.channel_id !== channelId) {
+      this.logger.warn(
+        `Email trả lời [${ticketCode}] thuộc channel ${ticket.channel_id}, không khớp channel nhận ${channelId} — bỏ qua nối hội thoại`,
+      );
+      return null;
+    }
 
     const customer = await manager
       .getRepository(User)
@@ -462,6 +495,7 @@ export class TicketsService {
     customerId: string,
     content: string,
     manager: EntityManager,
+    channelId?: string,
   ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
     const ticketRepo = manager.getRepository(Ticket);
     const codeMatch = /\[\s*(TK-\d{4,})\s*\]|\b(TK-\d{4,})\b/i.exec(content);
@@ -469,17 +503,20 @@ export class TicketsService {
 
     let activeTicket: Ticket | null = null;
     if (explicitCode) {
-      activeTicket = await ticketRepo
+      const qb = ticketRepo
         .createQueryBuilder('ticket')
         .innerJoin('ticket.channel', 'channel')
         .setLock('pessimistic_write')
         .where('ticket.customer_id = :customerId', { customerId })
         .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
-        .andWhere('ticket.ticket_code = :code', { code: explicitCode })
-        .getOne();
+        .andWhere('ticket.ticket_code = :code', { code: explicitCode });
+      if (channelId) {
+        qb.andWhere('ticket.channel_id = :channelId', { channelId });
+      }
+      activeTicket = await qb.getOne();
     } else {
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-      activeTicket = await ticketRepo
+      const qb = ticketRepo
         .createQueryBuilder('ticket')
         .innerJoin('ticket.channel', 'channel')
         .setLock('pessimistic_write')
@@ -489,8 +526,11 @@ export class TicketsService {
           ongoingStatuses: ['open', 'pending'],
         })
         .andWhere('ticket.created_at >= :since', { since: twoHoursAgo })
-        .orderBy('ticket.created_at', 'DESC')
-        .getOne();
+        .orderBy('ticket.created_at', 'DESC');
+      if (channelId) {
+        qb.andWhere('ticket.channel_id = :channelId', { channelId });
+      }
+      activeTicket = await qb.getOne();
     }
 
     if (!activeTicket) return null;
@@ -737,6 +777,7 @@ export class TicketsService {
     identifier: string,
     dto: UpdateTicketDto,
     changedBy: string | null = null,
+    tenantId?: string,
   ): Promise<Ticket> {
     if (dto.status === undefined && dto.priority === undefined) {
       throw new BadRequestException(
@@ -744,7 +785,7 @@ export class TicketsService {
       );
     }
 
-    const updated = await this.ticketRepo.manager.transaction(async (manager) => {
+    const runInTx = async (manager: import('typeorm').EntityManager) => {
       const ticketRepo = manager.getRepository(Ticket);
       const historyRepo = manager.getRepository(TicketStatusHistory);
 
@@ -755,8 +796,8 @@ export class TicketsService {
 
       const ticket = await ticketRepo.findOne({
         where: isUuid
-          ? { ticket_id: identifier }
-          : { ticket_code: identifier },
+          ? { ticket_id: identifier, ...(tenantId ? { tenant_id: tenantId } : {}) }
+          : { ticket_code: identifier, ...(tenantId ? { tenant_id: tenantId } : {}) },
         lock: { mode: 'pessimistic_write' },
       });
 
@@ -803,7 +844,16 @@ export class TicketsService {
       }
 
       return this.findById(ticket.ticket_id, manager);
-    });
+    };
+
+    const updated =
+      tenantId && this.ticketRepo.manager?.dataSource
+        ? await withTenant(
+            this.ticketRepo.manager.dataSource,
+            tenantId,
+            runInTx,
+          )
+        : await this.ticketRepo.manager.transaction(runInTx);
     this.publishTicketUpdated(updated);
     return updated;
   }
@@ -894,36 +944,60 @@ export class TicketsService {
   async assignTicketRoundRobin(
     ticketId: string,
     allowReassign = false,
+    tenantId?: string,
   ): Promise<Ticket> {
-    const assignedTicket = allowReassign
-      ? await this.roundRobinService.assignNextAgent(ticketId, undefined, true)
-      : await this.roundRobinService.assignNextAgent(ticketId);
-    const ticket = await this.findById(assignedTicket.ticket_id);
+    let ticket: Ticket;
+    if (tenantId && this.ticketRepo.manager?.dataSource) {
+      ticket = await withTenant(
+        this.ticketRepo.manager.dataSource,
+        tenantId,
+        async (manager) => {
+          const assignedTicket = await this.roundRobinService.assignNextAgent(
+            ticketId,
+            manager,
+            allowReassign,
+          );
+          return this.findById(assignedTicket.ticket_id, manager);
+        },
+      );
+    } else {
+      const assignedTicket = allowReassign
+        ? await this.roundRobinService.assignNextAgent(ticketId, undefined, true)
+        : await this.roundRobinService.assignNextAgent(ticketId);
+      ticket = await this.findById(assignedTicket.ticket_id);
+    }
     this.publishTicketUpdated(ticket);
     return ticket;
   }
 
-  async assignTicket(ticketId: string, agentId: string): Promise<Ticket> {
-    const updated = await this.ticketRepo.manager.transaction(async (manager) => {
+  async assignTicket(
+    ticketId: string,
+    agentId: string,
+    tenantId?: string,
+  ): Promise<Ticket> {
+    const runInTx = async (manager: import('typeorm').EntityManager) => {
       const ticketRepo = manager.getRepository(Ticket);
       const userRepo = manager.getRepository(User);
 
       // Tìm Ticket thật trong PostgreSQL và khóa bản ghi
       // để tránh hai yêu cầu phân công đồng thời ghi đè nhau.
-      const ticket = await ticketRepo
+      const ticketQuery = ticketRepo
         .createQueryBuilder('ticket')
         .setLock('pessimistic_write')
-        .where('ticket.ticket_id::text = :id OR ticket.ticket_code = :id', {
+        .where('(ticket.ticket_id::text = :id OR ticket.ticket_code = :id)', {
           id: ticketId,
-        })
-        .getOne();
+        });
+      if (tenantId) {
+        ticketQuery.andWhere('ticket.tenant_id = :tenantId', { tenantId });
+      }
+      const ticket = await ticketQuery.getOne();
 
       if (!ticket) {
         throw new NotFoundException('Không tìm thấy Ticket');
       }
 
       // Kiểm tra Agent tồn tại, có vai trò Agent và đang hoạt động.
-      const agent = await userRepo
+      const agentQuery = userRepo
         .createQueryBuilder('user')
         .innerJoin('user.role', 'role')
         .where('user.user_id = :agentId', { agentId })
@@ -932,8 +1006,11 @@ export class TicketsService {
         })
         .andWhere('LOWER(user.status) = :status', {
           status: 'active',
-        })
-        .getOne();
+        });
+      if (tenantId) {
+        agentQuery.andWhere('user.tenant_id = :tenantId', { tenantId });
+      }
+      const agent = await agentQuery.getOne();
 
       if (!agent) {
         throw new BadRequestException(
@@ -950,7 +1027,16 @@ export class TicketsService {
       );
 
       return this.findById(ticket.ticket_id, manager);
-    });
+    };
+
+    const updated =
+      tenantId && this.ticketRepo.manager?.dataSource
+        ? await withTenant(
+            this.ticketRepo.manager.dataSource,
+            tenantId,
+            runInTx,
+          )
+        : await this.ticketRepo.manager.transaction(runInTx);
     this.publishTicketUpdated(updated);
     return updated;
   }

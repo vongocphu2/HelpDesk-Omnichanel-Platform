@@ -138,6 +138,7 @@ export class TicketsController {
             id,
             dto,
             request.user.user_id,
+            request.user.tenant_id,
         );
         return {
             statusCode: HttpStatus.OK,
@@ -292,11 +293,19 @@ export class TicketsController {
     @Roles('admin', 'manager')
     @HttpCode(HttpStatus.OK)
     @ApiOperation({ summary: 'Phân công ticket thủ công cho Agent' })
-    async assignTicket(@Param('id') id: string, @Body() dto: AssignTicketDto) {
+    async assignTicket(
+        @Param('id') id: string,
+        @Body() dto: AssignTicketDto,
+        @Req() request: AuthenticatedRequest,
+    ) {
         return {
             statusCode: HttpStatus.OK,
             message: 'Phân công Ticket thành công',
-            data: await this.ticketsService.assignTicket(id, dto.agent_id),
+            data: await this.ticketsService.assignTicket(
+                id,
+                dto.agent_id,
+                request?.user?.tenant_id,
+            ),
         };
     }
 
@@ -309,11 +318,13 @@ export class TicketsController {
     async assignTicketRoundRobin(
         @Param('id') id: string,
         @Body() body?: { force?: boolean },
+        @Req() request?: AuthenticatedRequest,
     ) {
-        const data =
-            body?.force === true
-                ? await this.ticketsService.assignTicketRoundRobin(id, true)
-                : await this.ticketsService.assignTicketRoundRobin(id);
+        const data = await this.ticketsService.assignTicketRoundRobin(
+            id,
+            body?.force === true,
+            request?.user?.tenant_id,
+        );
         return {
             statusCode: HttpStatus.OK,
             message: 'Phân công Ticket tự động theo Round-robin thành công',

@@ -15,6 +15,7 @@ import { AddAutoPilot1795737600000 } from './migrations/1795737600000-AddAutoPil
 import { AddTicketTriage1793836800000 } from './migrations/1793836800000-AddTicketTriage.js';
 import { AddMultiTenantRls1796000000000 } from './migrations/1796000000000-AddMultiTenantRls.js';
 import { AddShopOrders1796100000000 } from './migrations/1796100000000-AddShopOrders.js';
+import { MultiTenantTelegramConstraints1796200000000 } from './migrations/1796200000000-MultiTenantTelegramConstraints.js';
 
 await ConfigModule.forRoot({
     envFilePath: ['.env', '../.env'],
@@ -52,5 +53,6 @@ export default new DataSource({
       AddAutoPilot1795737600000,
       AddMultiTenantRls1796000000000,
       AddShopOrders1796100000000,
+      MultiTenantTelegramConstraints1796200000000,
     ],
 });
