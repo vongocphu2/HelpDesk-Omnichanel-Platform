@@ -49,6 +49,28 @@ await client.connect();
 try {
     await client.query('BEGIN');
 
+    let tenantResult = await client.query(
+        `SELECT tenant_id
+         FROM tenants
+         ORDER BY (slug = 'shop-a') DESC, name ASC
+         LIMIT 1`,
+    );
+
+    if (tenantResult.rowCount === 0) {
+        tenantResult = await client.query(
+            `INSERT INTO tenants (name, slug, site_key)
+             VALUES ('Shop A', 'shop-a', $1)
+             RETURNING tenant_id`,
+            [`pk_${randomUUID()}`],
+        );
+    }
+
+    const tenantId = tenantResult.rows[0].tenant_id;
+    await client.query(
+        `SELECT set_config('app.current_tenant_id', $1, true)`,
+        [tenantId],
+    );
+
     for (const account of STAFF_ACCOUNTS) {
         const { email, role, fullName } = account;
 
@@ -70,8 +92,8 @@ try {
             `SELECT u.user_id, u.full_name, u.password_hash, u.status, r.role_name
              FROM users u
              JOIN roles r ON r.role_id = u.role_id
-             WHERE u.email = $1`,
-            [email],
+             WHERE u.email = $1 AND u.tenant_id = $2`,
+            [email, tenantId],
         );
 
         if (existing.rowCount > 0) {
@@ -109,12 +131,13 @@ try {
 
         const inserted = await client.query(
             `INSERT INTO users (
-                user_id, full_name, email,
+                tenant_id, user_id, full_name, email,
                 password_hash, role_id, status
              )
-             VALUES ($1, $2, $3, $4, $5, 'active')
+             VALUES ($1, $2, $3, $4, $5, $6, 'active')
              RETURNING user_id, status`,
             [
+                tenantId,
                 randomUUID(),
                 fullName,
                 email,

@@ -5,9 +5,33 @@ import { Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Ticket, TicketMessage, User } from '../../database/entities/index.js';
 import { withTenant } from '../../database/with-tenant.js';
-import { EmailService } from '../email/email.service.js';
+import { EmailService, type EmailSmtpOverride } from '../email/email.service.js';
 import { TelegramService } from '../telegram/telegram.service.js';
 import { TicketsGateway } from './tickets.gateway.js';
+
+interface ShopChannelConfig {
+  telegram_bot_token?: string;
+  bot_token?: string;
+  smtp_host?: string;
+  smtp_port?: number;
+  smtp_secure?: boolean;
+  smtp_user?: string;
+  smtp_pass?: string;
+  smtp_from?: string;
+  smtp_from_name?: string;
+}
+
+function parseShopChannelConfig(raw?: string | null): ShopChannelConfig {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return typeof parsed === 'object' && parsed !== null
+      ? (parsed as ShopChannelConfig)
+      : {};
+  } catch {
+    return {};
+  }
+}
 
 export interface SendReplyDto {
   content: string;
@@ -162,16 +186,48 @@ export class OutboundDispatcherService {
       return false;
     }
 
-    await emailService.sendEmail(
-      toEmail,
-      `Re: [${ticket.ticket_code}] ${ticket.subject}`,
-      content,
+    const shopConfig = parseShopChannelConfig(ticket.channel?.config_json);
+    const hasCustomSmtp = Boolean(
+      shopConfig.smtp_host ||
+        shopConfig.smtp_port ||
+        shopConfig.smtp_user ||
+        shopConfig.smtp_pass ||
+        shopConfig.smtp_from,
     );
+
+    if (hasCustomSmtp) {
+      const smtpOverride: EmailSmtpOverride = {
+        host: shopConfig.smtp_host,
+        port: shopConfig.smtp_port,
+        secure: shopConfig.smtp_secure,
+        user: shopConfig.smtp_user,
+        pass: shopConfig.smtp_pass,
+        from: shopConfig.smtp_from,
+        fromName: shopConfig.smtp_from_name,
+      };
+      await emailService.sendEmail(
+        toEmail,
+        `Re: [${ticket.ticket_code}] ${ticket.subject}`,
+        content,
+        undefined,
+        smtpOverride,
+      );
+    } else {
+      await emailService.sendEmail(
+        toEmail,
+        `Re: [${ticket.ticket_code}] ${ticket.subject}`,
+        content,
+      );
+    }
     return true;
   }
 
   private async dispatchTelegram(ticket: Ticket, content: string): Promise<boolean> {
-    const token = this.config.get<string>('TELEGRAM_BOT_TOKEN');
+    const shopConfig = parseShopChannelConfig(ticket.channel?.config_json);
+    const token =
+      shopConfig.telegram_bot_token?.trim() ||
+      shopConfig.bot_token?.trim() ||
+      this.config.get<string>('TELEGRAM_BOT_TOKEN')?.trim();
     if (!token) return false;
 
     // Channel providers belong to their own modules, not TicketsModule.

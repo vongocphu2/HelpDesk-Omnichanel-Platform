@@ -7,12 +7,15 @@ import {
 } from 'typeorm';
 
 @Entity('telegram_processed_updates')
-@Index('uq_telegram_processed_update_id', ['updateId'], {
+@Index('uq_telegram_processed_tenant_channel_update', ['tenant_id', 'channelId', 'updateId'], {
   unique: true,
 })
 export class TelegramProcessedUpdate {
   @Column({ type: 'uuid' })
   tenant_id!: string;
+
+  @Column({ name: 'channel_id', type: 'uuid', nullable: true })
+  channelId!: string | null;
 
   @PrimaryGeneratedColumn('uuid')
   id!: string;

@@ -180,4 +180,71 @@ describe('OutboundDispatcherService.sendReply', () => {
     );
   });
 
+  it('ưu tiên Bot Token riêng của Shop từ channels.config_json khi gửi Telegram', async () => {
+    const { service, ticketRepo, telegramService } = setup('telegram');
+    ticketRepo.findOne.mockResolvedValue(
+      makeTicket('telegram', {
+        channel: {
+          channel_type: 'telegram',
+          config_json: JSON.stringify({
+            telegram_bot_token: 'shop-a-bot-token',
+          }),
+        },
+      }),
+    );
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: 'Phản hồi từ Bot Shop A' },
+    );
+
+    expect(telegramService.sendTelegramMessage).toHaveBeenCalledWith(
+      'shop-a-bot-token',
+      123456789,
+      expect.stringContaining('Phản hồi từ Bot Shop A'),
+    );
+    expect(result.delivered).toBe(true);
+  });
+
+  it('ưu tiên SMTP riêng của Shop từ channels.config_json khi gửi Email', async () => {
+    const { service, ticketRepo, emailService } = setup('email');
+    ticketRepo.findOne.mockResolvedValue(
+      makeTicket('email', {
+        channel: {
+          channel_type: 'email',
+          config_json: JSON.stringify({
+            smtp_host: 'smtp.shopb.com',
+            smtp_port: 465,
+            smtp_secure: true,
+            smtp_user: 'support@shopb.com',
+            smtp_pass: 'secret-pass',
+            smtp_from: 'support@shopb.com',
+            smtp_from_name: 'Shop B Support',
+          }),
+        },
+      }),
+    );
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: 'Phản hồi qua SMTP Shop B' },
+    );
+
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'khach@example.com',
+      expect.stringContaining('TK-0002'),
+      'Phản hồi qua SMTP Shop B',
+      undefined,
+      expect.objectContaining({
+        host: 'smtp.shopb.com',
+        port: 465,
+        user: 'support@shopb.com',
+        fromName: 'Shop B Support',
+      }),
+    );
+    expect(result.delivered).toBe(true);
+  });
+
 });
