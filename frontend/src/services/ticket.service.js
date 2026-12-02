@@ -7,53 +7,6 @@ import api from './api.js';
 
 export const ticketService = {
     /**
-     * Upload tệp đính kèm trước khi tạo ticket.
-     */
-    async uploadAttachment(file) {
-        if (!file) {
-            throw new Error('Vui lòng chọn tệp.');
-        }
-
-        const allowedTypes = [
-            'image/png',
-            'image/jpeg',
-            'application/pdf',
-        ];
-
-        if (!allowedTypes.includes(file.type)) {
-            throw new Error('Chỉ hỗ trợ PNG, JPG hoặc PDF.');
-        }
-
-        if (file.size === 0) {
-            throw new Error('Không thể tải lên tệp rỗng.');
-        }
-
-        if (file.size > 5 * 1024 * 1024) {
-            throw new Error('Dung lượng tệp không được vượt quá 5 MB.');
-        }
-
-        const formData = new FormData();
-        formData.append('attachment', file);
-
-        const response = await api.post(
-            '/tickets/attachments',
-            formData,
-            {
-                // Bỏ Content-Type JSON mặc định.
-                // Trình duyệt tự đặt multipart/form-data và boundary.
-                headers: { 'Content-Type': null },
-            },
-        );
-
-        const uploaded = response.data || response;
-
-        if (!uploaded?.filename) {
-            throw new Error('API upload chưa trả về tên tệp.');
-        }
-
-        return uploaded;
-    },
-    /**
      * Kiểm tra tính hợp lệ của dữ liệu trước khi gửi lên máy chủ (Client-side Validation)
      * @param {Object} formData
      * @returns {{ isValid: boolean, errors: Object }}
@@ -123,8 +76,8 @@ export const ticketService = {
      * Endpoint: GET /api/v1/tickets
      * @param {Object} params { page, limit, status, priority, channel_type, search, is_urgent_bumped }
      */
-    async getTickets(params = {}) {
-        const response = await api.get('/tickets', { params });
+    async getTickets(params = {}, options = {}) {
+        const response = await api.get('/tickets', { params, signal: options.signal });
         return response;
     },
 
@@ -138,6 +91,144 @@ export const ticketService = {
         const response = await api.get(`/tickets/${encodeURIComponent(id)}`);
         return response.data || response;
     },
+
+    /**
+     * Cập nhật trạng thái và/hoặc mức độ ưu tiên của vé hỗ trợ (Task 4.1 - Phú)
+     * Endpoint: PATCH /api/v1/tickets/:id
+     * @param {string} id Mã vé (TK-1082) hoặc UUID
+     * @param {{ status?: string, priority?: string }} payload
+     */
+    async updateTicket(id, payload = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const body = {};
+        if (payload.status !== undefined) body.status = payload.status;
+        if (payload.priority !== undefined) body.priority = payload.priority;
+        const response = await api.patch(`/tickets/${encodeURIComponent(id)}`, body);
+        return response.data || response;
+    },
+
+    /**
+     * Phân công Ticket thủ công cho Agent (Task 4.2 / 4.7 - Lộc)
+     * Endpoint: PATCH /api/v1/tickets/:id/assign
+     * @param {string} ticketId Mã vé hoặc UUID
+     * @param {string} agentId UUID của Agent
+     */
+    async assignTicket(ticketId, agentId) {
+        if (!ticketId || !agentId) {
+            throw new Error('Vui lòng chọn Ticket và Agent');
+        }
+        const response = await api.patch(
+            `/tickets/${encodeURIComponent(ticketId)}/assign`,
+            { agent_id: agentId },
+        );
+        return response.data || response;
+    },
+
+    /**
+     * Lấy danh sách Agent đang hoạt động (Task 4.7 - Lộc)
+     * Endpoint: GET /api/v1/tickets/agents
+     */
+    async assignTicketAuto(ticketId, options = {}) {
+        if (!ticketId) throw new Error('Vui lòng chọn Ticket');
+        const body = options?.force ? { force: true } : {};
+        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/assign-round-robin`, body);
+        return response.data || response;
+    },
+
+    async reTriage(ticketId) {
+        if (!ticketId) throw new Error('Thiếu mã Ticket');
+        const response = await api.post(`/tickets/${encodeURIComponent(ticketId)}/re-triage`, {}, { timeout: 65000 });
+        return response.data || response;
+    },
+    async getActiveAgents() {
+        const response = await api.get('/tickets/agents');
+        return response?.data?.data ?? response?.data ?? [];
+    },
+
+    /**
+     * Lấy lịch sử hội thoại gộp kênh của Ticket (Task 5.1 & 5.5)
+     * Endpoint: GET /api/v1/tickets/:id/conversation
+     */
+    async getConversation(id, params = { page: 1, limit: 100 }, options = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const response = await api.get(
+            `/tickets/${encodeURIComponent(id)}/conversation`,
+            { params, signal: options.signal },
+        );
+        return response?.data || response;
+    },
+
+    /**
+     * Gửi phản hồi của nhân viên CSKH ra đúng kênh khách hàng (Task 5.4 & 5.5)
+     * Endpoint: POST /api/v1/tickets/:id/reply
+     */
+    async sendReply(id, payload = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const content = typeof payload === 'string' ? payload : payload?.content;
+        if (!content || !String(content).trim()) {
+            throw new Error('Nội dung phản hồi không được để trống');
+        }
+        const body = {
+            content: String(content).trim(),
+        };
+        if (typeof payload === 'object' && payload?.is_ai_draft !== undefined) {
+            body.is_ai_draft = Boolean(payload.is_ai_draft);
+        }
+        const response = await api.post(
+            `/tickets/${encodeURIComponent(id)}/reply`,
+            body,
+        );
+        return response?.data || response;
+    },
+
+    /**
+     * Gọi AI tạo bản nháp câu trả lời chuẩn mực từ lịch sử hội thoại (Task 5.2 & 5.7)
+     * Endpoint: GET /api/v1/tickets/:id/smart-reply
+     */
+    async getSmartReply(id, options = {}) {
+        if (!id) throw new Error('Mã vé không được để trống');
+        const response = await api.get(
+            `/tickets/${encodeURIComponent(id)}/smart-reply`,
+            { timeout: 65000, signal: options.signal },
+        );
+        return response?.data || response;
+    },
 };
 
 export default ticketService;
+
+// AI analysis happens after ticket creation. Refresh the server's ordered list
+// while the screen is mounted, keeping the last successful data on errors.
+export function watchTickets(params, onUpdate, onError) {
+    let disposed = false;
+    let timer;
+    const controller = new AbortController();
+    const cleanParams = Object.fromEntries(
+        Object.entries(params || {}).filter(([, v]) => v !== undefined && v !== null && v !== ''),
+    );
+    const refresh = async () => {
+        try {
+            const response = await ticketService.getTickets(cleanParams, { signal: controller.signal });
+            const items = response?.data?.data || response?.data?.items ||
+                response?.data || response?.items;
+            if (!Array.isArray(items)) throw new Error('INVALID_TICKET_RESPONSE');
+            const meta = {
+                total: Number(response?.total ?? response?.data?.total ?? items.length),
+                page: Number(response?.page ?? response?.data?.page ?? cleanParams.page ?? 1),
+                limit: Number(response?.limit ?? response?.data?.limit ?? cleanParams.limit ?? (items.length || 10)),
+                totalPages: Number(response?.totalPages ?? response?.data?.totalPages ?? 1),
+            };
+            if (!disposed) onUpdate(items, meta);
+        } catch {
+            if (!disposed) onError?.();
+        } finally {
+            if (!disposed) timer = setTimeout(refresh, 3000);
+        }
+    };
+    void refresh();
+    return () => {
+        disposed = true;
+        clearTimeout(timer);
+        controller.abort();
+    };
+}

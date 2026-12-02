@@ -4,6 +4,9 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "test:auth": "node scripts/test-auth-session.mjs",
+    "test:sprint4": "node scripts/test-sprint4.mjs",
+    "test:sprint5": "node scripts/test-sprint5-live.mjs",
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview"
@@ -21,5 +24,8 @@
     "tailwindcss": "^4.0.0",
     "vite": "latest",
     "zustand": "^5.0.16"
+  },
+  "devDependencies": {
+    "happy-dom": "^21.0.4"
   }
 }

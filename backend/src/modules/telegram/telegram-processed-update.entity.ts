@@ -11,6 +11,9 @@ import {
   unique: true,
 })
 export class TelegramProcessedUpdate {
+  @Column({ type: 'uuid' })
+  tenant_id!: string;
+
   @PrimaryGeneratedColumn('uuid')
   id!: string;
 
