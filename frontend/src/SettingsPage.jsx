@@ -9,15 +9,13 @@ import {
   KeyRound,
   Mail,
   MessageCircle,
-  Plus,
   Send,
   ShieldCheck,
-  Smartphone,
-  Trash2,
   UserRound,
   Users,
   X,
 } from "lucide-react";
+import { shopChannelsApi } from "./services/shopChannelsApi.js";
 
 const settingsTabs = [
   {
@@ -54,11 +52,20 @@ const settingsTabs = [
 
 const initialMembers = [
   {
+    id: "np",
+    name: "Võ Ngọc Phú",
+    email: "vongocphu136@gmail.com",
+    initials: "NP",
+    role: "Quản trị viên",
+    status: "Đang hoạt động",
+    color: "mint",
+  },
+  {
     id: "hp",
     name: "Võ Hồng Phúc",
     email: "hongphuc@helpdesk.com",
     initials: "HP",
-    role: "Quản trị viên",
+    role: "Nhân viên CSKH",
     status: "Đang hoạt động",
     color: "lilac",
   },
@@ -67,7 +74,7 @@ const initialMembers = [
     name: "Võ Thị Thu Lộc",
     email: "votthuloc@dtu.edu.vn",
     initials: "TL",
-    role: "Nhân viên CSKH",
+    role: "Quản lý CSKH",
     status: "Đang hoạt động",
     color: "peach",
   },
@@ -79,58 +86,6 @@ const initialMembers = [
     role: "Nhân viên CSKH",
     status: "Đang hoạt động",
     color: "blue",
-  },
-  {
-    id: "np",
-    name: "Võ Ngọc Phú",
-    email: "vongocphu136@gmail.com",
-    initials: "NP",
-    role: "Nhân viên CSKH",
-    status: "Đang hoạt động",
-    color: "mint",
-  },
-];
-
-const initialChannels = [
-  {
-    id: "email",
-    name: "Email Support",
-    detail: "support@helpdesk.com",
-    icon: Mail,
-    connected: true,
-    enabled: true,
-  },
-  {
-    id: "livechat",
-    name: "Live Chat Website",
-    detail: "Widget trên website HelpDesk",
-    icon: MessageCircle,
-    connected: true,
-    enabled: true,
-  },
-  {
-    id: "webform",
-    name: "Web Form",
-    detail: "Biểu mẫu yêu cầu hỗ trợ",
-    icon: Globe2,
-    connected: true,
-    enabled: true,
-  },
-  {
-    id: "telegram",
-    name: "Telegram Bot",
-    detail: "Chưa liên kết bot Telegram",
-    icon: Send,
-    connected: false,
-    enabled: false,
-  },
-  {
-    id: "zalo",
-    name: "Zalo OA",
-    detail: "Chưa liên kết Official Account",
-    icon: Smartphone,
-    connected: false,
-    enabled: false,
   },
 ];
 
@@ -165,13 +120,23 @@ function makeInitials(name) {
     .toLocaleUpperCase("vi-VN");
 }
 
-function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
+function mapRoleLabel(roleInput) {
+  const key = String(roleInput || "admin").toLowerCase();
+  if (key === "admin" || key === "quản trị viên") return "Quản trị viên";
+  if (key === "manager" || key === "quản lý" || key === "quản lý cskh") return "Quản lý CSKH";
+  return "Nhân viên CSKH";
+}
+
+function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUser }) {
+  const roleKey = String(currentUser?.role || "admin").toLowerCase();
+  const isAgent = roleKey === "agent" || roleKey === "nhân viên cskh";
+  const isManager = roleKey === "manager" || roleKey === "quản lý cskh";
   const [activeTab, setActiveTab] = useState(defaultTab);
   const currentPasswordRef = useRef(null);
   const [profile, setProfile] = useState({
-    name: "Võ Hồng Phúc",
-    email: "hongphuc@helpdesk.com",
-    role: "Quản trị viên",
+    name: currentUser?.full_name || currentUser?.name || "Võ Ngọc Phú",
+    email: currentUser?.email || "vongocphu136@gmail.com",
+    role: currentUser?.roleLabel || mapRoleLabel(currentUser?.role),
   });
   const [avatar, setAvatar] = useState("");
   const [passwords, setPasswords] = useState({
@@ -179,8 +144,9 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
     next: "",
     confirm: "",
   });
-  const [members, setMembers] = useState(initialMembers);
-  const [channels, setChannels] = useState(initialChannels);
+  const [channels, setChannels] = useState([]);
+  const [channelStatus, setChannelStatus] = useState("idle");
+  const [channelError, setChannelError] = useState("");
   const [notifications, setNotifications] = useState(initialNotifications);
   const [workspace, setWorkspace] = useState({
     name: "HelpDesk",
@@ -190,17 +156,26 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
   });
   const [savedMessage, setSavedMessage] = useState("");
   const [feedbackType, setFeedbackType] = useState("success");
-  const [memberModal, setMemberModal] = useState(false);
-  const [memberToDelete, setMemberToDelete] = useState(null);
-  const [newMember, setNewMember] = useState({
-    name: "",
-    email: "",
-    role: "Nhân viên CSKH",
-  });
 
   useEffect(() => {
-    setActiveTab(defaultTab);
-  }, [defaultTab]);
+    if (currentUser) {
+      setProfile({
+        name: currentUser.full_name || currentUser.name || "Võ Ngọc Phú",
+        email: currentUser.email || "vongocphu136@gmail.com",
+        role: currentUser.roleLabel || mapRoleLabel(currentUser.role),
+      });
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (isAgent && ["team", "channels", "workspace"].includes(defaultTab)) {
+      setActiveTab("profile");
+    } else if (isManager && ["channels", "workspace"].includes(defaultTab)) {
+      setActiveTab("profile");
+    } else {
+      setActiveTab(defaultTab);
+    }
+  }, [defaultTab, isAgent, isManager]);
 
   useEffect(() => {
     if (!focusPassword || activeTab !== "profile") return undefined;
@@ -210,6 +185,35 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
     );
     return () => window.clearTimeout(focusTimer);
   }, [activeTab, focusPassword]);
+
+  useEffect(() => {
+    if (roleKey !== "admin") return undefined;
+    let active = true;
+    setChannelStatus("loading");
+    setChannelError("");
+    shopChannelsApi
+      .getChannels()
+      .then((items) => {
+        if (!active) return;
+        setChannels(items);
+        setChannelStatus("ready");
+      })
+      .catch((error) => {
+        if (!active) return;
+        setChannels([]);
+        setChannelStatus("unavailable");
+        setChannelError(
+          error?.response?.status === 404
+            ? "API cấu hình kênh chưa được mở trên Backend cho Shop đang đăng nhập."
+            : error?.response?.data?.message ||
+                error?.message ||
+                "Không tải được cấu hình kênh của Shop hiện tại.",
+        );
+      });
+    return () => {
+      active = false;
+    };
+  }, [roleKey, currentUser?.tenant_id]);
 
   const showSaved = (message, type = "success") => {
     setSavedMessage(message);
@@ -246,41 +250,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
     reader.readAsDataURL(file);
   };
 
-  const addMember = (event) => {
-    event.preventDefault();
-    setMembers((current) => [
-      ...current,
-      {
-        id: `member-${Date.now()}`,
-        ...newMember,
-        initials: makeInitials(newMember.name),
-        status: "Đang hoạt động",
-        color: "mint",
-      },
-    ]);
-    setNewMember({ name: "", email: "", role: "Nhân viên CSKH" });
-    setMemberModal(false);
-    showSaved("Đã thêm thành viên vào workspace.");
-  };
-
-  const removeMember = () => {
-    setMembers((current) =>
-      current.filter((member) => member.id !== memberToDelete),
-    );
-    setMemberToDelete(null);
-    showSaved("Thành viên đã được xóa khỏi workspace.");
-  };
-
-  const toggleChannel = (channelId) => {
-    setChannels((current) =>
-      current.map((channel) =>
-        channel.id === channelId
-          ? { ...channel, enabled: !channel.enabled }
-          : channel,
-      ),
-    );
-  };
-
   const toggleNotification = (notificationId) => {
     setNotifications((current) =>
       current.map((notification) =>
@@ -291,7 +260,12 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
     );
   };
 
-  const activeTabDetails = settingsTabs.find((tab) => tab.id === activeTab);
+  const visibleSettingsTabs = isAgent
+    ? settingsTabs.filter((tab) => !["team", "channels", "workspace"].includes(tab.id))
+    : isManager
+      ? settingsTabs.filter((tab) => !["channels", "workspace"].includes(tab.id))
+      : settingsTabs;
+  const activeTabDetails = visibleSettingsTabs.find((tab) => tab.id === activeTab) ?? visibleSettingsTabs[0];
 
   return (
     <div className="settings-page">
@@ -299,7 +273,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
         <div>
           <span className="settings-eyebrow">KHÔNG GIAN LÀM VIỆC</span>
           <h1>Cài đặt</h1>
-          <p>Quản lý tài khoản, nhóm hỗ trợ và cách HelpDesk vận hành.</p>
         </div>
         <span className="settings-workspace-badge">
           <Building2 size={14} /> HelpDesk
@@ -312,7 +285,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
           role="tablist"
           aria-label="Danh mục cài đặt"
         >
-          {settingsTabs.map(({ id, label, description, icon: Icon }) => (
+          {visibleSettingsTabs.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
@@ -333,7 +306,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               </span>
               <span className="settings-tab-copy">
                 <strong>{label}</strong>
-                <small>{description}</small>
               </span>
               <ChevronRight className="settings-tab-arrow" size={15} />
             </button>
@@ -348,7 +320,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
           <header className="settings-section-heading">
             <div>
               <h2>{activeTabDetails?.label}</h2>
-              <p>{activeTabDetails?.description}</p>
             </div>
             {savedMessage && (
               <span
@@ -374,7 +345,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                 <div className="settings-card-heading">
                   <div>
                     <h3>Thông tin cá nhân</h3>
-                    <p>Thông tin hiển thị với nhóm của bạn.</p>
                   </div>
                 </div>
                 <div className="settings-profile-main">
@@ -382,6 +352,8 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                     <span className="settings-avatar-preview">
                       {avatar ? (
                         <img src={avatar} alt="Avatar hồ sơ" />
+                      ) : profile.name === "Võ Ngọc Phú" ? (
+                        "NP"
                       ) : profile.name === "Võ Hồng Phúc" ? (
                         "HP"
                       ) : (
@@ -396,7 +368,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                         onChange={updateAvatar}
                       />
                     </label>
-                    <small>PNG hoặc JPG</small>
                   </div>
                   <div className="settings-profile-fields">
                     <label className="settings-field">
@@ -425,7 +396,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                       <span className="settings-role-field">
                         <ShieldCheck size={15} />
                         <input value={profile.role} readOnly />
-                        <span>Quyền quản trị</span>
                       </span>
                     </label>
                   </div>
@@ -435,7 +405,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                 <div className="settings-card-heading settings-password-heading">
                   <div>
                     <h3>Mật khẩu</h3>
-                    <p>Để trống nếu bạn chưa muốn đổi mật khẩu.</p>
                   </div>
                   <KeyRound size={17} />
                 </div>
@@ -487,9 +456,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                   </label>
                 </div>
                 <footer className="settings-card-footer">
-                  <span>
-                    Thay đổi sẽ áp dụng cho phiên đăng nhập tiếp theo.
-                  </span>
+                  <span />
                   <button className="settings-save-button" type="submit">
                     <Check size={15} /> Lưu thay đổi
                   </button>
@@ -503,14 +470,12 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               <div className="settings-card-heading settings-team-heading">
                 <div>
                   <h3>Thành viên workspace</h3>
-                  <p>{members.length} thành viên có quyền truy cập HelpDesk.</p>
+                  {isManager && (
+                    <p style={{ fontSize: "12px", color: "#6b7280", marginTop: "4px" }}>
+                      Danh sách thành viên chỉ đọc; thay đổi cần API quản trị tenant.
+                    </p>
+                  )}
                 </div>
-                <button
-                  className="settings-primary-button"
-                  onClick={() => setMemberModal(true)}
-                >
-                  <Plus size={15} /> Thêm thành viên mới
-                </button>
               </div>
               <div className="settings-team-table-wrap">
                 <table className="settings-team-table">
@@ -527,7 +492,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {members.map((member) => (
+                    {initialMembers.map((member) => (
                       <tr key={member.id}>
                         <td>
                           <div className="settings-member-cell">
@@ -541,25 +506,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                           </div>
                         </td>
                         <td>
-                          <label className="settings-role-select-wrap">
-                            <select
-                              aria-label={`Vai trò ${member.name}`}
-                              value={member.role}
-                              onChange={(event) =>
-                                setMembers((current) =>
-                                  current.map((item) =>
-                                    item.id === member.id
-                                      ? { ...item, role: event.target.value }
-                                      : item,
-                                  ),
-                                )
-                              }
-                            >
-                              <option>Quản trị viên</option>
-                              <option>Nhân viên CSKH</option>
-                            </select>
-                            <ChevronRight size={13} />
-                          </label>
+                          <span>{member.role}</span>
                         </td>
                         <td>
                           <span
@@ -574,13 +521,9 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                           </span>
                         </td>
                         <td>
-                          <button
-                            className="settings-icon-button settings-remove-member"
-                            aria-label={`Xóa ${member.name}`}
-                            onClick={() => setMemberToDelete(member.id)}
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          <span style={{ fontSize: "11px", color: "#9ca3af" }}>
+                            Chỉ xem
+                          </span>
                         </td>
                       </tr>
                     ))}
@@ -596,51 +539,57 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                 <div className="settings-card-heading">
                   <div>
                     <h3>Kênh tiếp nhận</h3>
-                    <p>Bật hoặc tắt các kênh khách hàng có thể gửi yêu cầu.</p>
+                    <p>
+                      Cấu hình áp dụng cho Shop hiện tại theo tenant trong phiên đăng nhập.
+                    </p>
                   </div>
                 </div>
-                <div className="settings-option-list">
-                  {channels.map((channel) => {
-                    const Icon = channel.icon;
-                    return (
-                      <div className="settings-channel-row" key={channel.id}>
-                        <span
-                          className={`settings-channel-icon settings-channel-${channel.id}`}
-                        >
-                          <Icon size={18} />
-                        </span>
-                        <span className="settings-option-copy">
-                          <strong>{channel.name}</strong>
-                          <small>{channel.detail}</small>
-                        </span>
-                        <span
-                          className={
-                            channel.connected
-                              ? "settings-connection-status settings-connected"
-                              : "settings-connection-status settings-not-connected"
-                          }
-                        >
-                          <i />
-                          {channel.connected ? "Đã kết nối" : "Chưa kết nối"}
-                        </span>
-                        <button
-                          type="button"
-                          role="switch"
-                          aria-checked={channel.enabled}
-                          aria-label={`${channel.enabled ? "Tắt" : "Bật"} ${channel.name}`}
-                          className={
-                            channel.enabled
-                              ? "settings-toggle settings-toggle-on"
-                              : "settings-toggle"
-                          }
-                          onClick={() => toggleChannel(channel.id)}
-                        >
-                          <span />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
+                {channelStatus === "loading" && (
+                  <p className="settings-channel-status" role="status">
+                    Đang tải cấu hình kênh của Shop hiện tại…
+                  </p>
+                )}
+                {channelStatus === "unavailable" && (
+                  <p className="settings-channel-status" role="status">
+                    {channelError}
+                  </p>
+                )}
+                {channelStatus === "ready" && channels.length === 0 && (
+                  <p className="settings-channel-status" role="status">
+                    Shop hiện tại chưa cấu hình kênh tiếp nhận.
+                  </p>
+                )}
+                {channelStatus === "ready" && channels.length > 0 && (
+                  <div className="settings-option-list">
+                    {channels.map((channel, index) => {
+                      const id = channel.channel_id || channel.id || `channel-${index}`;
+                      const name = channel.name || channel.channel_type || "Kênh hỗ trợ";
+                      const Icon =
+                        channel.channel_type === "email"
+                          ? Mail
+                          : channel.channel_type === "telegram"
+                            ? Send
+                            : channel.channel_type === "web"
+                              ? Globe2
+                              : MessageCircle;
+                      return (
+                        <div className="settings-channel-row" key={id}>
+                          <span className="settings-channel-icon">
+                            <Icon size={18} />
+                          </span>
+                          <span className="settings-option-copy">
+                            <strong>{name}</strong>
+                            {channel.address && <small>{channel.address}</small>}
+                          </span>
+                          <span className="settings-connection-status">
+                            <i />
+                            {channel.is_active ? "Đang bật" : "Đang tắt"}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </section>
             </div>
           )}
@@ -650,7 +599,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               <div className="settings-card-heading">
                 <div>
                   <h3>Tùy chọn thông báo</h3>
-                  <p>Chọn các sự kiện sẽ gửi thông báo cho bạn.</p>
                 </div>
               </div>
               <div className="settings-option-list">
@@ -664,7 +612,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
                     </span>
                     <span className="settings-option-copy">
                       <strong>{notification.title}</strong>
-                      <small>{notification.detail}</small>
                     </span>
                     <button
                       type="button"
@@ -697,7 +644,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
               <div className="settings-card-heading">
                 <div>
                   <h3>Thông tin workspace</h3>
-                  <p>Cấu hình chung cho không gian làm việc của bạn.</p>
                 </div>
               </div>
               <div className="settings-workspace-fields">
@@ -783,115 +729,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false }) {
         </main>
       </div>
 
-      {(memberModal || memberToDelete) && (
-        <div
-          className="settings-modal-backdrop"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) {
-              setMemberModal(false);
-              setMemberToDelete(null);
-            }
-          }}
-        >
-          <section
-            className="settings-modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="settings-modal-title"
-          >
-            <header className="settings-modal-header">
-              <div>
-                <span>HELPDESK WORKSPACE</span>
-                <h2 id="settings-modal-title">
-                  {memberModal ? "Thêm thành viên mới" : "Xóa thành viên?"}
-                </h2>
-              </div>
-              <button
-                className="settings-icon-button"
-                aria-label="Đóng"
-                onClick={() => {
-                  setMemberModal(false);
-                  setMemberToDelete(null);
-                }}
-              >
-                <X size={17} />
-              </button>
-            </header>
-            {memberModal ? (
-              <form className="settings-modal-form" onSubmit={addMember}>
-                <label className="settings-field">
-                  <span>Họ và tên</span>
-                  <input
-                    required
-                    value={newMember.name}
-                    onChange={(event) =>
-                      setNewMember({ ...newMember, name: event.target.value })
-                    }
-                    placeholder="Nhập tên thành viên"
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>Email</span>
-                  <input
-                    required
-                    type="email"
-                    value={newMember.email}
-                    onChange={(event) =>
-                      setNewMember({ ...newMember, email: event.target.value })
-                    }
-                    placeholder="name@company.com"
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>Vai trò</span>
-                  <select
-                    value={newMember.role}
-                    onChange={(event) =>
-                      setNewMember({ ...newMember, role: event.target.value })
-                    }
-                  >
-                    <option>Nhân viên CSKH</option>
-                    <option>Quản trị viên</option>
-                  </select>
-                </label>
-                <footer className="settings-modal-actions">
-                  <button
-                    type="button"
-                    className="settings-secondary-button"
-                    onClick={() => setMemberModal(false)}
-                  >
-                    Hủy
-                  </button>
-                  <button type="submit" className="settings-save-button">
-                    <Plus size={15} /> Thêm thành viên
-                  </button>
-                </footer>
-              </form>
-            ) : (
-              <div className="settings-delete-content">
-                <p>
-                  Thành viên này sẽ mất quyền truy cập workspace. Thao tác chỉ
-                  áp dụng cho dữ liệu giao diện hiện tại.
-                </p>
-                <footer className="settings-modal-actions">
-                  <button
-                    className="settings-secondary-button"
-                    onClick={() => setMemberToDelete(null)}
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    className="settings-delete-button"
-                    onClick={removeMember}
-                  >
-                    <Trash2 size={15} /> Xóa thành viên
-                  </button>
-                </footer>
-              </div>
-            )}
-          </section>
-        </div>
-      )}
     </div>
   );
 }

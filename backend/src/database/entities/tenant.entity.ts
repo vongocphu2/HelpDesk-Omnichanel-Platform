@@ -1,0 +1,22 @@
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+@Entity('tenants')
+export class Tenant {
+    @PrimaryGeneratedColumn('uuid')
+    tenant_id!: string;
+
+    @Column({ type: 'varchar', length: 150 })
+    name!: string;
+
+    @Column({ type: 'varchar', length: 80, unique: true })
+    slug!: string;
+
+    @Column({ type: 'varchar', length: 100, unique: true })
+    site_key!: string;
+
+    @Column({ type: 'text', nullable: true, select: false })
+    api_key_hash!: string | null;
+
+    @Column({ type: 'varchar', length: 20, default: 'active' })
+    status!: string;
+}

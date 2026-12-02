@@ -9,6 +9,12 @@ import { TicketStatusHistory } from './ticket-status-history.entity.js';
 
 @Entity('tickets')
 export class Ticket {
+    @Column({ type: 'uuid' })
+    tenant_id!: string;
+
+    @Column({ type: 'jsonb', nullable: true })
+    order_metadata!: Record<string, unknown> | null;
+
     @PrimaryGeneratedColumn('uuid')
     ticket_id: string;
 
@@ -50,11 +56,51 @@ export class Ticket {
     @Column({ type: 'boolean', default: false })
     is_urgent_bumped: boolean;
 
+    @Column({ type: 'varchar', length: 20, default: 'pending' })
+    ai_status: 'pending' | 'processing' | 'completed' | 'failed' | 'skipped';
+
+    @Column({ type: 'int', default: 0 })
+    ai_attempts: number;
+
+    @Column({ type: 'timestamptz', nullable: true })
+    ai_next_attempt_at: Date | null;
+
+    @Column({ type: 'varchar', length: 64, nullable: true })
+    ai_error: string | null;
+
+    @Column({ type: 'varchar', length: 100, nullable: true })
+    ai_model: string | null;
+
+    @Column({ type: 'timestamptz', nullable: true })
+    ai_analyzed_at: Date | null;
+
+    @Column({ type: 'numeric', precision: 4, scale: 3, nullable: true })
+    urgency_score: number | null;
+
+    @Column({ type: 'text', nullable: true })
+    ai_reason: string | null;
+
+    @Column({ type: 'jsonb', nullable: true })
+    ai_detected_keywords: string[] | null;
+
     @CreateDateColumn({ type: 'timestamp', default: () => 'CURRENT_TIMESTAMP' })
     created_at: Date;
 
     @Column({ type: 'timestamp', nullable: true })
     closed_at: Date | null;
+    // === CÁC TRƯỜNG PHỤC VỤ AI AUTO-PILOT ===
+    @Column({ type: 'boolean', default: false })
+    is_auto_resolved: boolean;
+
+    @Column({ type: 'uuid', nullable: true })
+    ai_input_message_id: string | null;
+
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    auto_pilot_action: string | null; // 'auto_resolved' | 'escalated_to_agent' | null
+
+    @Column({ type: 'text', nullable: true })
+    ai_draft_reply: string | null;
+
 
     @ManyToOne(() => User, (user) => user.created_tickets, { onDelete: 'RESTRICT' })
     @JoinColumn({ name: 'customer_id' })
