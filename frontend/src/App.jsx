@@ -143,7 +143,9 @@ function getTeamMember(identity) {
 function getUserDisplay(user) {
   const roleKey = String(user?.role || "admin").toLowerCase();
   const roleLabel =
-    roleKey === "admin"
+    roleKey === "platform_admin"
+      ? "Quản trị nền tảng"
+      : roleKey === "admin"
       ? "Quản trị viên"
       : roleKey === "manager"
         ? "Quản lý CSKH"
@@ -2325,7 +2327,9 @@ function Sidebar({
           )}
         </div>
         <p className="nav-caption">
-          {userDisplay.roleKey === "admin"
+          {userDisplay.roleKey === "platform_admin"
+            ? "QUẢN TRỊ NỀN TẢNG"
+            : userDisplay.roleKey === "admin"
             ? "KHÔNG GIAN QUẢN TRỊ (ADMIN)"
             : userDisplay.roleKey === "manager"
               ? "KHÔNG GIAN QUẢN LÝ (MANAGER)"
@@ -2333,7 +2337,8 @@ function Sidebar({
         </p>
         <nav className="nav-list" aria-label="Menu chính">
           {[
-            ...(userDisplay.roleKey !== "agent"
+            ...(userDisplay.roleKey !== "agent" &&
+            userDisplay.roleKey !== "platform_admin"
               ? [
                   {
                     label: "Dashboard",
@@ -2345,21 +2350,25 @@ function Sidebar({
                   },
                 ]
               : []),
-            {
-              label: "Unified Inbox",
-              title: "Hộp thư",
-              icon: Inbox,
-              badge: stats?.pending > 0 ? String(stats.pending) : null,
-            },
-            {
-              label: "Ticket List",
-              title:
-                userDisplay.roleKey === "manager"
-                  ? "Điều phối yêu cầu"
-                  : "Danh sách yêu cầu",
-              icon: FileText,
-              badge: stats?.total > 0 ? String(stats.total) : null,
-            },
+            ...(userDisplay.roleKey === "platform_admin"
+              ? []
+              : [
+                  {
+                    label: "Unified Inbox",
+                    title: "Hộp thư",
+                    icon: Inbox,
+                    badge: stats?.pending > 0 ? String(stats.pending) : null,
+                  },
+                  {
+                    label: "Ticket List",
+                    title:
+                      userDisplay.roleKey === "manager"
+                        ? "Điều phối yêu cầu"
+                        : "Danh sách yêu cầu",
+                    icon: FileText,
+                    badge: stats?.total > 0 ? String(stats.total) : null,
+                  },
+                ]),
             {
               label: "Settings",
               title:
@@ -4296,7 +4305,19 @@ function RoleWorkspaceBanner({ currentUser, onNavigate }) {
   const userDisplay = getUserDisplay(currentUser);
   const roleKey = userDisplay.roleKey;
   const config =
-    roleKey === "admin"
+    roleKey === "platform_admin"
+      ? {
+          tone: "admin",
+          badge: "QUẢN TRỊ NỀN TẢNG",
+          desc: "Quản lý các Shop, khóa tích hợp và mã nhúng website trên toàn nền tảng.",
+          actions: [
+            {
+              label: "Quản lý Shop",
+              onClick: () => onNavigate("Settings", { tab: "workspace" }),
+            },
+          ],
+        }
+      : roleKey === "admin"
       ? {
           tone: "admin",
           badge: "👑 KHÔNG GIAN QUẢN TRỊ VIÊN (ADMIN)",
@@ -4769,7 +4790,11 @@ function App() {
         }
 
         setCurrentUser(response.data);
-        if (String(response.data.role || "").toLowerCase() === "agent") {
+        const role = String(response.data.role || "").toLowerCase();
+        if (role === "platform_admin") {
+          setActive("Settings");
+          setSettingsTab("workspace");
+        } else if (role === "agent") {
           setActive("Unified Inbox");
         }
       } catch (error) {
@@ -4912,7 +4937,12 @@ function App() {
           setAuthChecking(false);
           setAuthCheckError("");
           const nextRole = String(user?.role || "").toLowerCase();
-          setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
+          if (nextRole === "platform_admin") {
+            setActive("Settings");
+            setSettingsTab("workspace");
+          } else {
+            setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
+          }
           routeNavigate("/", { replace: true });
         }}
       />
@@ -4932,9 +4962,12 @@ function App() {
   }
 
   if (pathname === "/customer-portal" || pathname === "/portal") {
+    const siteKey = new URLSearchParams(window.location.search).get("siteKey");
     return (
       <CustomerPortal
-        onSubmitTicket={(payload) => ticketService.createTicket(payload)}
+        onSubmitTicket={(payload) =>
+          ticketService.createTicket(payload, { siteKey })
+        }
       />
     );
   }

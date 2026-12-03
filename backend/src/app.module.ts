@@ -30,6 +30,7 @@ import {
 
 } from './database/entities/index.js';
 import { HealthModule } from './modules/health/health.module.js';
+import { TenantsModule } from './modules/tenants/tenants.module.js';
 
 @Module({
   imports: [
@@ -92,6 +93,7 @@ import { HealthModule } from './modules/health/health.module.js';
     IntegrationsModule,
     DashboardModule,
     KnowledgeBaseModule,
+    TenantsModule,
   ],
 })
 export class AppModule { }

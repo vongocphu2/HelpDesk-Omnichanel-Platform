@@ -1,4 +1,3 @@
-
 import { Injectable, Logger } from '@nestjs/common';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { CreateTicketDto } from '../tickets/dto/create-ticket.dto.js';
@@ -15,13 +14,15 @@ export class WebformService {
     private readonly emailService: EmailService,
   ) {}
 
-  async submit(dto: CreateTicketDto) {
+  async submit(dto: CreateTicketDto, tenantId: string) {
     // Web Form luôn thuộc kênh web,
     // không lấy channel_type từ người gửi.
-    const ticket = await this.ticketsService.createFromWebForm({
-      ...dto,
-      channel_type: WEBFORM_CONFIG.channelType,
-    });
+    const ticket = await this.ticketsService.createFromWebFormForTenant(
+      Object.assign(new CreateTicketDto(), dto, {
+        channel_type: WEBFORM_CONFIG.channelType,
+      }),
+      tenantId,
+    );
 
     let confirmationEmailSent = false;
 
