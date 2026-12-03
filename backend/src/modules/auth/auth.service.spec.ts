@@ -80,6 +80,7 @@ describe('AuthService', () => {
         ['ADMIN', 'admin'],
         ['MANAGER', 'manager'],
         ['AGENT', 'agent'],
+        ['PLATFORM_ADMIN', 'platform_admin'],
         ['Admin', 'admin'],
     ])('accepts database role %s and returns canonical role %s with tenant_id', async (storedRole, expectedRole) => {
         const { service, user, managerQuery } = setup();

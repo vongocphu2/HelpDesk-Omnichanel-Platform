@@ -18,6 +18,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import WorkspaceSettings from "./WorkspaceSettings.jsx";
 
 const settingsTabs = [
   {
@@ -167,6 +168,7 @@ function makeInitials(name) {
 
 function mapRoleLabel(roleInput) {
   const key = String(roleInput || "admin").toLowerCase();
+  if (key === "platform_admin") return "Quản trị nền tảng";
   if (key === "admin" || key === "quản trị viên") return "Quản trị viên";
   if (key === "manager" || key === "quản lý" || key === "quản lý cskh") return "Quản lý CSKH";
   return "Nhân viên CSKH";
@@ -174,6 +176,7 @@ function mapRoleLabel(roleInput) {
 
 function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUser }) {
   const roleKey = String(currentUser?.role || "admin").toLowerCase();
+  const isPlatformAdmin = roleKey === "platform_admin";
   const isAgent = roleKey === "agent" || roleKey === "nhân viên cskh";
   const isManager = roleKey === "manager" || roleKey === "quản lý cskh";
   const [activeTab, setActiveTab] = useState(defaultTab);
@@ -192,12 +195,6 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
   const [members, setMembers] = useState(initialMembers);
   const [channels, setChannels] = useState(initialChannels);
   const [notifications, setNotifications] = useState(initialNotifications);
-  const [workspace, setWorkspace] = useState({
-    name: "HelpDesk",
-    company: "HelpDesk Support",
-    timezone: "Asia/Ho_Chi_Minh",
-    language: "vi",
-  });
   const [savedMessage, setSavedMessage] = useState("");
   const [feedbackType, setFeedbackType] = useState("success");
   const [memberModal, setMemberModal] = useState(false);
@@ -219,14 +216,19 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
   }, [currentUser]);
 
   useEffect(() => {
-    if (isAgent && ["team", "channels", "workspace"].includes(defaultTab)) {
+    if (
+      isPlatformAdmin &&
+      !["profile", "workspace"].includes(defaultTab)
+    ) {
+      setActiveTab("workspace");
+    } else if (isAgent && ["team", "channels", "workspace"].includes(defaultTab)) {
       setActiveTab("profile");
     } else if (isManager && ["channels", "workspace"].includes(defaultTab)) {
       setActiveTab("profile");
     } else {
       setActiveTab(defaultTab);
     }
-  }, [defaultTab, isAgent, isManager]);
+  }, [defaultTab, isAgent, isManager, isPlatformAdmin]);
 
   useEffect(() => {
     if (!focusPassword || activeTab !== "profile") return undefined;
@@ -317,11 +319,13 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
     );
   };
 
-  const visibleSettingsTabs = isAgent
-    ? settingsTabs.filter((tab) => !["team", "channels", "workspace"].includes(tab.id))
-    : isManager
-      ? settingsTabs.filter((tab) => !["channels", "workspace"].includes(tab.id))
-      : settingsTabs;
+  const visibleSettingsTabs = isPlatformAdmin
+    ? settingsTabs.filter((tab) => ["profile", "workspace"].includes(tab.id))
+    : isAgent
+      ? settingsTabs.filter((tab) => !["team", "channels", "workspace"].includes(tab.id))
+      : isManager
+        ? settingsTabs.filter((tab) => !["channels", "workspace"].includes(tab.id))
+        : settingsTabs;
   const activeTabDetails = visibleSettingsTabs.find((tab) => tab.id === activeTab) ?? visibleSettingsTabs[0];
 
   return (
@@ -721,97 +725,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
           )}
 
           {activeTab === "workspace" && (
-            <form
-              className="settings-card settings-workspace-card"
-              onSubmit={(event) => {
-                event.preventDefault();
-                showSaved("Thông tin workspace đã được lưu.");
-              }}
-            >
-              <div className="settings-card-heading">
-                <div>
-                  <h3>Thông tin workspace</h3>
-                </div>
-              </div>
-              <div className="settings-workspace-fields">
-                <label className="settings-field">
-                  <span>Tên workspace</span>
-                  <input
-                    required
-                    value={workspace.name}
-                    onChange={(event) =>
-                      setWorkspace({ ...workspace, name: event.target.value })
-                    }
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>Tổ chức</span>
-                  <input
-                    required
-                    value={workspace.company}
-                    onChange={(event) =>
-                      setWorkspace({
-                        ...workspace,
-                        company: event.target.value,
-                      })
-                    }
-                  />
-                </label>
-                <label className="settings-field">
-                  <span>Múi giờ</span>
-                  <select
-                    value={workspace.timezone}
-                    onChange={(event) =>
-                      setWorkspace({
-                        ...workspace,
-                        timezone: event.target.value,
-                      })
-                    }
-                  >
-                    <option value="Asia/Ho_Chi_Minh">
-                      (GMT+07:00) Hồ Chí Minh
-                    </option>
-                    <option value="Asia/Singapore">
-                      (GMT+08:00) Singapore
-                    </option>
-                    <option value="UTC">(GMT+00:00) UTC</option>
-                  </select>
-                </label>
-                <label className="settings-field">
-                  <span>Ngôn ngữ</span>
-                  <select
-                    value={workspace.language}
-                    onChange={(event) =>
-                      setWorkspace({
-                        ...workspace,
-                        language: event.target.value,
-                      })
-                    }
-                  >
-                    <option value="vi">Tiếng Việt</option>
-                    <option value="en">English</option>
-                  </select>
-                </label>
-              </div>
-              <div className="settings-workspace-url">
-                <Globe2 size={16} />
-                <span>
-                  <small>Địa chỉ workspace</small>
-                  <strong>
-                    helpdesk.com/
-                    {workspace.name.toLowerCase().replace(/\s+/g, "-")}
-                  </strong>
-                </span>
-              </div>
-              <footer className="settings-card-footer">
-                <span>
-                  Tên workspace hiển thị trong menu và email thông báo.
-                </span>
-                <button className="settings-save-button" type="submit">
-                  <Check size={15} /> Lưu thay đổi
-                </button>
-              </footer>
-            </form>
+            <WorkspaceSettings currentUser={currentUser} />
           )}
         </main>
       </div>
