@@ -12,6 +12,7 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import SettingsPage from "./SettingsPage.jsx";
 import AssignTicketModal from "./AssignTicketModal.jsx";
 import CustomerPortal from "./pages/CustomerPortal.jsx";
+import DemoStorefront from "./pages/DemoStorefront.jsx";
 import api from "./services/api.js";
 import {
   Activity,
@@ -4814,7 +4815,11 @@ function App() {
   useEffect(() => {
     const publicPaths = ["/login", "/register", "/portal", "/customer-portal"];
 
-    if (!currentUser || publicPaths.includes(pathname)) return;
+    if (
+      !currentUser ||
+      publicPaths.includes(pathname) ||
+      pathname.startsWith("/demo-storefront/")
+    ) return;
     let isMounted = true;
     const fetchStats = () => {
       if (typeof ticketService !== "undefined" && ticketService.getTickets) {
@@ -4915,6 +4920,8 @@ function App() {
         ? "Đăng nhập | HelpDesk"
         : pathname === "/register"
           ? "Đăng ký | HelpDesk"
+          : pathname.startsWith("/demo-storefront/")
+            ? "Demo Storefront | HelpDesk"
           : "HelpDesk | Tổng quan";
   }, [pathname]);
 
@@ -4954,13 +4961,21 @@ function App() {
 
   if (pathname === "/customer-portal" || pathname === "/portal") {
     const siteKey = new URLSearchParams(window.location.search).get("siteKey");
+    const embedded =
+      new URLSearchParams(window.location.search).get("embedded") === "1";
     return (
       <CustomerPortal
+        embedded={embedded}
         onSubmitTicket={(payload) =>
           ticketService.createTicket(payload, { siteKey })
         }
       />
     );
+  }
+
+  if (pathname.startsWith("/demo-storefront/")) {
+    const shopSlug = pathname.split("/")[2] ?? "";
+    return <DemoStorefront shopSlug={shopSlug} />;
   }
 
   if (authChecking) {

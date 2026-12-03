@@ -10,7 +10,7 @@ const initialForm = {
   description: "",
 };
 
-export default function CustomerPortal({ onSubmitTicket }) {
+export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
   const [form, setForm] = useState(initialForm);
   const [file, setFile] = useState(null);
   const [errors, setErrors] = useState({});
@@ -139,8 +139,15 @@ export default function CustomerPortal({ onSubmitTicket }) {
     ) : null;
 
   return (
-    <main className="min-h-screen bg-[#F6F8F7] px-4 py-8 text-slate-800 font-sans">
-      <header className="mx-auto mb-8 flex max-w-3xl items-center justify-between border-b border-[#E4EAE6] pb-4">
+    <main
+      className={
+        embedded
+          ? "min-h-screen bg-white px-2 py-2 text-slate-800 font-sans"
+          : "min-h-screen bg-[#F6F8F7] px-4 py-8 text-slate-800 font-sans"
+      }
+    >
+      {!embedded && (
+        <header className="mx-auto mb-8 flex max-w-3xl items-center justify-between border-b border-[#E4EAE6] pb-4">
         <a
           href="/"
           className="brand"
@@ -161,9 +168,16 @@ export default function CustomerPortal({ onSubmitTicket }) {
         >
           Dành cho Nhân viên CSKH →
         </a>
-      </header>
+        </header>
+      )}
 
-      <section className="mx-auto max-w-3xl rounded-2xl border border-[#E4EAE6] bg-white p-6 shadow-sm md:p-10">
+      <section
+        className={
+          embedded
+            ? "mx-auto max-w-3xl rounded-xl border border-[#E4EAE6] bg-white p-4 md:p-5"
+            : "mx-auto max-w-3xl rounded-2xl border border-[#E4EAE6] bg-white p-6 shadow-sm md:p-10"
+        }
+      >
         {ticketId ? (
           <div className="py-12 text-center">
             <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-3xl font-bold text-[#047857]">
