@@ -74,16 +74,7 @@ const teamMembers = [
 
 const ticketManagementSamples = [];
 
-const PerformanceChart = lazy(() =>
-  import("./DashboardCharts.jsx").then((charts) => ({
-    default: charts.PerformanceChart,
-  })),
-);
-const MessageSourceChart = lazy(() =>
-  import("./DashboardCharts.jsx").then((charts) => ({
-    default: charts.MessageSourceChart,
-  })),
-);
+const DashboardCharts = lazy(() => import("./DashboardCharts.jsx"));
 
 const metrics = [
   {
@@ -5090,22 +5081,14 @@ function App() {
               <Suspense
                 fallback={
                   <div
-                    className="panel dashboard-chart-fallback"
-                    aria-label="Đang tải biểu đồ ticket"
-                  />
+                    className="panel dashboard-chart-fallback dashboard-chart-state"
+                    role="status"
+                  >
+                    Đang tải biểu đồ...
+                  </div>
                 }
               >
-                <PerformanceChart />
-              </Suspense>
-              <Suspense
-                fallback={
-                  <div
-                    className="panel dashboard-chart-fallback"
-                    aria-label="Đang tải biểu đồ nguồn tin nhắn"
-                  />
-                }
-              >
-                <MessageSourceChart />
+                <DashboardCharts />
               </Suspense>
               <ActivityPanel />
             </div>
