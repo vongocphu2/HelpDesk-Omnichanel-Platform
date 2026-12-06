@@ -383,6 +383,19 @@ export class TicketsService {
     return this.findById(savedTicket.ticket_id, manager);
   }
 
+  async createFromWebFormForTenant(
+    dto: CreateTicketDto,
+    tenantId: string,
+  ): Promise<Ticket> {
+    const ticket = await withTenant(
+      this.ticketRepo.manager.dataSource,
+      tenantId,
+      (manager) => this.createFromWebForm(dto, manager),
+    );
+    this.publishCreatedTicket(ticket);
+    return ticket;
+  }
+
   publishCreatedTicket(ticket: Ticket): void {
     this.publishTicketUpdated(ticket);
     for (const message of ticket.messages ?? []) {

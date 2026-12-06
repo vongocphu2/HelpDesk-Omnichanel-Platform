@@ -12,6 +12,7 @@ import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import SettingsPage from "./SettingsPage.jsx";
 import AssignTicketModal from "./AssignTicketModal.jsx";
 import CustomerPortal from "./pages/CustomerPortal.jsx";
+import DemoStorefront from "./pages/DemoStorefront.jsx";
 import api from "./services/api.js";
 import {
   Activity,
@@ -74,16 +75,7 @@ const teamMembers = [
 
 const ticketManagementSamples = [];
 
-const PerformanceChart = lazy(() =>
-  import("./DashboardCharts.jsx").then((charts) => ({
-    default: charts.PerformanceChart,
-  })),
-);
-const MessageSourceChart = lazy(() =>
-  import("./DashboardCharts.jsx").then((charts) => ({
-    default: charts.MessageSourceChart,
-  })),
-);
+const DashboardCharts = lazy(() => import("./DashboardCharts.jsx"));
 
 const metrics = [
   {
@@ -143,7 +135,9 @@ function getTeamMember(identity) {
 function getUserDisplay(user) {
   const roleKey = String(user?.role || "admin").toLowerCase();
   const roleLabel =
-    roleKey === "admin"
+    roleKey === "platform_admin"
+      ? "Quản trị nền tảng"
+      : roleKey === "admin"
       ? "Quản trị viên"
       : roleKey === "manager"
         ? "Quản lý CSKH"
@@ -2325,7 +2319,9 @@ function Sidebar({
           )}
         </div>
         <p className="nav-caption">
-          {userDisplay.roleKey === "admin"
+          {userDisplay.roleKey === "platform_admin"
+            ? "QUẢN TRỊ NỀN TẢNG"
+            : userDisplay.roleKey === "admin"
             ? "KHÔNG GIAN QUẢN TRỊ (ADMIN)"
             : userDisplay.roleKey === "manager"
               ? "KHÔNG GIAN QUẢN LÝ (MANAGER)"
@@ -2333,7 +2329,8 @@ function Sidebar({
         </p>
         <nav className="nav-list" aria-label="Menu chính">
           {[
-            ...(userDisplay.roleKey !== "agent"
+            ...(userDisplay.roleKey !== "agent" &&
+            userDisplay.roleKey !== "platform_admin"
               ? [
                   {
                     label: "Dashboard",
@@ -2345,21 +2342,25 @@ function Sidebar({
                   },
                 ]
               : []),
-            {
-              label: "Unified Inbox",
-              title: "Hộp thư",
-              icon: Inbox,
-              badge: stats?.pending > 0 ? String(stats.pending) : null,
-            },
-            {
-              label: "Ticket List",
-              title:
-                userDisplay.roleKey === "manager"
-                  ? "Điều phối yêu cầu"
-                  : "Danh sách yêu cầu",
-              icon: FileText,
-              badge: stats?.total > 0 ? String(stats.total) : null,
-            },
+            ...(userDisplay.roleKey === "platform_admin"
+              ? []
+              : [
+                  {
+                    label: "Unified Inbox",
+                    title: "Hộp thư",
+                    icon: Inbox,
+                    badge: stats?.pending > 0 ? String(stats.pending) : null,
+                  },
+                  {
+                    label: "Ticket List",
+                    title:
+                      userDisplay.roleKey === "manager"
+                        ? "Điều phối yêu cầu"
+                        : "Danh sách yêu cầu",
+                    icon: FileText,
+                    badge: stats?.total > 0 ? String(stats.total) : null,
+                  },
+                ]),
             {
               label: "Settings",
               title:
@@ -4296,7 +4297,19 @@ function RoleWorkspaceBanner({ currentUser, onNavigate }) {
   const userDisplay = getUserDisplay(currentUser);
   const roleKey = userDisplay.roleKey;
   const config =
-    roleKey === "admin"
+    roleKey === "platform_admin"
+      ? {
+          tone: "admin",
+          badge: "QUẢN TRỊ NỀN TẢNG",
+          desc: "Quản lý các Shop, khóa tích hợp và mã nhúng website trên toàn nền tảng.",
+          actions: [
+            {
+              label: "Quản lý Shop",
+              onClick: () => onNavigate("Settings", { tab: "workspace" }),
+            },
+          ],
+        }
+      : roleKey === "admin"
       ? {
           tone: "admin",
           badge: "👑 KHÔNG GIAN QUẢN TRỊ VIÊN (ADMIN)",
@@ -4769,7 +4782,11 @@ function App() {
         }
 
         setCurrentUser(response.data);
-        if (String(response.data.role || "").toLowerCase() === "agent") {
+        const role = String(response.data.role || "").toLowerCase();
+        if (role === "platform_admin") {
+          setActive("Settings");
+          setSettingsTab("workspace");
+        } else if (role === "agent") {
           setActive("Unified Inbox");
         }
       } catch (error) {
@@ -4798,7 +4815,11 @@ function App() {
   useEffect(() => {
     const publicPaths = ["/login", "/register", "/portal", "/customer-portal"];
 
-    if (!currentUser || publicPaths.includes(pathname)) return;
+    if (
+      !currentUser ||
+      publicPaths.includes(pathname) ||
+      pathname.startsWith("/demo-storefront/")
+    ) return;
     let isMounted = true;
     const fetchStats = () => {
       if (typeof ticketService !== "undefined" && ticketService.getTickets) {
@@ -4899,6 +4920,8 @@ function App() {
         ? "Đăng nhập | HelpDesk"
         : pathname === "/register"
           ? "Đăng ký | HelpDesk"
+          : pathname.startsWith("/demo-storefront/")
+            ? "Demo Storefront | HelpDesk"
           : "HelpDesk | Tổng quan";
   }, [pathname]);
 
@@ -4912,7 +4935,12 @@ function App() {
           setAuthChecking(false);
           setAuthCheckError("");
           const nextRole = String(user?.role || "").toLowerCase();
-          setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
+          if (nextRole === "platform_admin") {
+            setActive("Settings");
+            setSettingsTab("workspace");
+          } else {
+            setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
+          }
           routeNavigate("/", { replace: true });
         }}
       />
@@ -4932,11 +4960,22 @@ function App() {
   }
 
   if (pathname === "/customer-portal" || pathname === "/portal") {
+    const siteKey = new URLSearchParams(window.location.search).get("siteKey");
+    const embedded =
+      new URLSearchParams(window.location.search).get("embedded") === "1";
     return (
       <CustomerPortal
-        onSubmitTicket={(payload) => ticketService.createTicket(payload)}
+        embedded={embedded}
+        onSubmitTicket={(payload) =>
+          ticketService.createTicket(payload, { siteKey })
+        }
       />
     );
+  }
+
+  if (pathname.startsWith("/demo-storefront/")) {
+    const shopSlug = pathname.split("/")[2] ?? "";
+    return <DemoStorefront shopSlug={shopSlug} />;
   }
 
   if (authChecking) {
@@ -5057,22 +5096,14 @@ function App() {
               <Suspense
                 fallback={
                   <div
-                    className="panel dashboard-chart-fallback"
-                    aria-label="Đang tải biểu đồ ticket"
-                  />
+                    className="panel dashboard-chart-fallback dashboard-chart-state"
+                    role="status"
+                  >
+                    Đang tải biểu đồ...
+                  </div>
                 }
               >
-                <PerformanceChart />
-              </Suspense>
-              <Suspense
-                fallback={
-                  <div
-                    className="panel dashboard-chart-fallback"
-                    aria-label="Đang tải biểu đồ nguồn tin nhắn"
-                  />
-                }
-              >
-                <MessageSourceChart />
+                <DashboardCharts />
               </Suspense>
               <ActivityPanel />
             </div>
