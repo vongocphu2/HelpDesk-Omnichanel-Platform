@@ -39,6 +39,11 @@ testSuite(
       );
       expect(database.name).toBe(databaseName);
 
+      await dataSource.query(
+        `INSERT INTO public.roles (role_id, role_name)
+         VALUES (gen_random_uuid(), 'customer')
+         ON CONFLICT (role_name) DO NOTHING`,
+      );
       const migration = await dataSource.query(
         'SELECT name FROM public.typeorm_migrations WHERE name = $1',
         ['AddMultiTenantRls1796000000000'],
