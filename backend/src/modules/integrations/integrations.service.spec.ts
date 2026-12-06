@@ -213,4 +213,55 @@ describe('IntegrationsService', () => {
       ),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
+
+  it('creates a widget ticket inside withTenant and publishes after commit', async () => {
+    const events: string[] = [];
+    const query = vi.fn(async () => {
+      events.push('set-tenant');
+      return [];
+    });
+    const manager = { query };
+    const dataSource = {
+      transaction: vi.fn(async (cb: (m: typeof manager) => Promise<unknown>) => {
+        const res = await cb(manager);
+        events.push('commit');
+        return res;
+      }),
+    };
+    const createdAt = new Date('2026-12-06T09:00:00Z');
+    const ticketsService = {
+      createFromWebForm: vi.fn(async (dto: Record<string, unknown>, m: unknown) => {
+        events.push('create-ticket');
+        expect(dto.channel_type).toBe('web');
+        expect(m).toBe(manager);
+        return {
+          ticket_id: 'ticket-uuid-1',
+          ticket_code: 'TK-9001',
+          customer_id: 'customer-uuid-1',
+          status: 'new',
+          created_at: createdAt,
+        };
+      }),
+      publishCreatedTicket: vi.fn(() => {
+        events.push('publish');
+      }),
+    };
+
+    const service = new IntegrationsService(dataSource as never, ticketsService as never);
+    const result = await service.createWidgetTicket('tenant-a-id', {
+      customer_name: 'Nguyen Van A',
+      customer_email: 'a@example.com',
+      subject: 'Hoi don hang NH-001',
+      description: 'Don giao nham size, can ho tro gap.',
+    } as never);
+
+    expect(result).toEqual({
+      ticket_id: 'ticket-uuid-1',
+      ticket_code: 'TK-9001',
+      customer_id: 'customer-uuid-1',
+      status: 'new',
+      created_at: createdAt,
+    });
+    expect(events).toEqual(['set-tenant', 'create-ticket', 'commit', 'publish']);
+  });
 });

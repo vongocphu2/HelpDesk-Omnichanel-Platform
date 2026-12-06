@@ -1,6 +1,8 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, Injectable, NotFoundException, Optional, ServiceUnavailableException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { withTenant } from '../../database/with-tenant.js';
+import { TicketsService } from '../tickets/tickets.service.js';
+import type { CreateTicketDto } from '../tickets/dto/create-ticket.dto.js';
 import type { SyncOrderDto } from './dto/sync-order.dto.js';
 import type { SupportedChannelType, UpsertChannelDto } from './dto/upsert-channel.dto.js';
 
@@ -98,7 +100,30 @@ function sanitizeChannel(row: ChannelRow) {
 
 @Injectable()
 export class IntegrationsService {
-  constructor(private readonly dataSource: DataSource) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    @Optional() private readonly ticketsService?: TicketsService,
+  ) {}
+
+  async createWidgetTicket(tenantId: string, dto: CreateTicketDto) {
+    if (!this.ticketsService) {
+      throw new ServiceUnavailableException('TicketsService chưa sẵn sàng.');
+    }
+    const created = await withTenant(this.dataSource, tenantId, (manager) =>
+      this.ticketsService!.createFromWebForm(
+        { ...dto, channel_type: 'web' },
+        manager,
+      ),
+    );
+    this.ticketsService.publishCreatedTicket(created);
+    return {
+      ticket_id: created.ticket_id,
+      ticket_code: created.ticket_code,
+      customer_id: created.customer_id,
+      status: created.status,
+      created_at: created.created_at,
+    };
+  }
 
   async linkOrder(tenantId: string, ticketId: string, orderId: string) {
     return withTenant(this.dataSource, tenantId, async (manager) => {
