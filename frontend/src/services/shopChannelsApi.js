@@ -13,6 +13,12 @@ export const shopChannelsApi = {
     }
     return channels;
   },
+
+  async upsertChannel(data) {
+    const response = await api.put("/integrations/channels", data);
+    const payload = response?.data ?? response;
+    return payload?.channel ?? payload;
+  },
 };
 
 export default shopChannelsApi;

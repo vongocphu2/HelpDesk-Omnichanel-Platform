@@ -150,6 +150,22 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
   const [channels, setChannels] = useState([]);
   const [channelStatus, setChannelStatus] = useState("idle");
   const [channelError, setChannelError] = useState("");
+  const [channelSaving, setChannelSaving] = useState(false);
+  const [channelForm, setChannelForm] = useState({
+    channel_type: "telegram",
+    channel_name: "",
+    is_active: true,
+    bot_username: "",
+    telegram_bot_token: "",
+    telegram_webhook_secret: "",
+    imap_host: "",
+    imap_user: "",
+    imap_pass: "",
+    smtp_host: "",
+    smtp_user: "",
+    smtp_pass: "",
+    smtp_from: "",
+  });
   const [notifications, setNotifications] = useState(initialNotifications);
   const [savedMessage, setSavedMessage] = useState("");
   const [feedbackType, setFeedbackType] = useState("success");
@@ -595,6 +611,232 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                   </div>
                 )}
               </section>
+
+              {!isAgent && (
+                <form
+                  className="settings-card"
+                  onSubmit={async (event) => {
+                    event.preventDefault();
+                    if (channelSaving) return;
+                    setChannelSaving(true);
+                    try {
+                      const isTg = channelForm.channel_type === "telegram";
+                      const config = isTg
+                        ? {
+                            bot_username: channelForm.bot_username.trim() || undefined,
+                            telegram_bot_token: channelForm.telegram_bot_token.trim(),
+                            telegram_webhook_secret: channelForm.telegram_webhook_secret.trim(),
+                          }
+                        : {
+                            imap_host: channelForm.imap_host.trim() || undefined,
+                            imap_user: channelForm.imap_user.trim() || undefined,
+                            imap_pass: channelForm.imap_pass.trim(),
+                            smtp_host: channelForm.smtp_host.trim() || undefined,
+                            smtp_user: channelForm.smtp_user.trim() || undefined,
+                            smtp_pass: channelForm.smtp_pass.trim(),
+                            smtp_from: channelForm.smtp_from.trim() || undefined,
+                          };
+                      await shopChannelsApi.upsertChannel({
+                        channel_type: channelForm.channel_type,
+                        channel_name:
+                          channelForm.channel_name.trim() ||
+                          (isTg ? "Telegram Bot" : "Email Support"),
+                        is_active: channelForm.is_active,
+                        config,
+                      });
+                      const refreshed = await shopChannelsApi.getChannels();
+                      setChannels(refreshed);
+                      setChannelStatus("ready");
+                      setChannelForm((prev) => ({
+                        ...prev,
+                        telegram_bot_token: "",
+                        telegram_webhook_secret: "",
+                        imap_pass: "",
+                        smtp_pass: "",
+                      }));
+                      showSaved("Đã lưu cấu hình kênh cho Shop hiện tại.");
+                    } catch (err) {
+                      showSaved(
+                        err?.response?.data?.message ||
+                          err?.message ||
+                          "Không lưu được cấu hình kênh.",
+                        "error",
+                      );
+                    } finally {
+                      setChannelSaving(false);
+                    }
+                  }}
+                >
+                  <div className="settings-card-heading">
+                    <div>
+                      <h3>Cập nhật cấu hình Telegram / Email theo Shop</h3>
+                      <p>Để trống mật khẩu/token nếu muốn giữ nguyên bí mật đã lưu trên máy chủ.</p>
+                    </div>
+                  </div>
+                  <div className="settings-profile-fields">
+                    <label className="settings-field">
+                      <span>Loại kênh</span>
+                      <select
+                        value={channelForm.channel_type}
+                        onChange={(e) =>
+                          setChannelForm((p) => ({ ...p, channel_type: e.target.value }))
+                        }
+                      >
+                        <option value="telegram">Telegram Bot</option>
+                        <option value="email">Email (IMAP/SMTP)</option>
+                      </select>
+                    </label>
+                    <label className="settings-field">
+                      <span>Tên hiển thị kênh</span>
+                      <input
+                        value={channelForm.channel_name}
+                        onChange={(e) =>
+                          setChannelForm((p) => ({ ...p, channel_name: e.target.value }))
+                        }
+                        placeholder={
+                          channelForm.channel_type === "telegram"
+                            ? "Telegram Shop"
+                            : "Email Support Shop"
+                        }
+                      />
+                    </label>
+                    {channelForm.channel_type === "telegram" ? (
+                      <>
+                        <label className="settings-field">
+                          <span>Bot Username</span>
+                          <input
+                            value={channelForm.bot_username}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, bot_username: e.target.value }))
+                            }
+                            placeholder="@shop_support_bot"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>Telegram Bot Token</span>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={channelForm.telegram_bot_token}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({
+                                ...p,
+                                telegram_bot_token: e.target.value,
+                              }))
+                            }
+                            placeholder="Nhập token mới (để trống nếu giữ nguyên)"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>Webhook Secret</span>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={channelForm.telegram_webhook_secret}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({
+                                ...p,
+                                telegram_webhook_secret: e.target.value,
+                              }))
+                            }
+                            placeholder="Secret bảo vệ webhook"
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <>
+                        <label className="settings-field">
+                          <span>IMAP Host</span>
+                          <input
+                            value={channelForm.imap_host}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, imap_host: e.target.value }))
+                            }
+                            placeholder="imap.gmail.com"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>Email / IMAP User</span>
+                          <input
+                            value={channelForm.imap_user}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, imap_user: e.target.value }))
+                            }
+                            placeholder="support@shop.vn"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>IMAP App Password</span>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={channelForm.imap_pass}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, imap_pass: e.target.value }))
+                            }
+                            placeholder="Để trống nếu giữ nguyên"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>SMTP Host</span>
+                          <input
+                            value={channelForm.smtp_host}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, smtp_host: e.target.value }))
+                            }
+                            placeholder="smtp.gmail.com"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>SMTP User / From</span>
+                          <input
+                            value={channelForm.smtp_from}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({
+                                ...p,
+                                smtp_from: e.target.value,
+                                smtp_user: e.target.value,
+                              }))
+                            }
+                            placeholder="support@shop.vn"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>SMTP Password</span>
+                          <input
+                            type="password"
+                            autoComplete="new-password"
+                            value={channelForm.smtp_pass}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, smtp_pass: e.target.value }))
+                            }
+                            placeholder="Để trống nếu giữ nguyên"
+                          />
+                        </label>
+                      </>
+                    )}
+                  </div>
+                  <footer className="settings-card-footer">
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                      <input
+                        type="checkbox"
+                        checked={channelForm.is_active}
+                        onChange={(e) =>
+                          setChannelForm((p) => ({ ...p, is_active: e.target.checked }))
+                        }
+                      />
+                      <span>Kích hoạt kênh này</span>
+                    </label>
+                    <button
+                      className="settings-save-button"
+                      type="submit"
+                      disabled={channelSaving}
+                    >
+                      <Check size={15} /> {channelSaving ? "Đang lưu…" : "Lưu cấu hình kênh"}
+                    </button>
+                  </footer>
+                </form>
+              )}
             </div>
           )}
 

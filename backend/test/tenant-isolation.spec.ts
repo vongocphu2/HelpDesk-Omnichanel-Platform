@@ -180,7 +180,15 @@ testSuite(
              WHERE ticket_id = $1 RETURNING ticket_id`,
             [otherTicket.ticketId],
           );
-          expect(crossShopUpdate).toHaveLength(0);
+          const [updatedRows, affectedCount] =
+            Array.isArray(crossShopUpdate) && Array.isArray(crossShopUpdate[0])
+              ? crossShopUpdate
+              : [
+                  crossShopUpdate,
+                  Array.isArray(crossShopUpdate) ? crossShopUpdate.length : 0,
+                ];
+          expect(updatedRows).toHaveLength(0);
+          expect(affectedCount).toBe(0);
         }
 
         await runner.query(

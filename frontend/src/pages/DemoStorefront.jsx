@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   BadgeCheck,
@@ -8,6 +8,7 @@ import {
   Truck,
   X,
 } from "lucide-react";
+import { mountHelpDeskWidget } from "../widget.js";
 
 const stores = {
   "shop-a": {
@@ -45,10 +46,24 @@ const formatPrice = (price) =>
 
 function SupportWidget({ store, siteKey }) {
   const [open, setOpen] = useState(false);
+  const hostRef = useRef(null);
 
-  const portalUrl = siteKey
-    ? `/customer-portal?siteKey=${encodeURIComponent(siteKey)}&embedded=1`
-    : "";
+  useEffect(() => {
+    if (!siteKey || !hostRef.current) return undefined;
+    const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:3000";
+    const instance = mountHelpDeskWidget({
+      siteKey,
+      apiUrl,
+      container: hostRef.current,
+    });
+    return () => {
+      instance?.destroy();
+    };
+  }, [siteKey]);
+
+  if (siteKey) {
+    return <div ref={hostRef} data-demo-widget-host={store.name} />;
+  }
 
   return (
     <div className="demo-support-widget">
@@ -71,25 +86,15 @@ function SupportWidget({ store, siteKey }) {
               <X size={18} />
             </button>
           </header>
-          {siteKey ? (
-            <iframe
-              key={siteKey}
-              className="demo-widget-frame"
-              src={portalUrl}
-              title={`Gửi yêu cầu hỗ trợ đến ${store.name}`}
-              loading="lazy"
-            />
-          ) : (
-            <div className="demo-widget-setup">
-              <Sparkles size={22} />
-              <strong>Widget đang chờ cấu hình</strong>
-              <p>
-                Thêm Site Key công khai của Shop vào biến môi trường
-                <code>{store.siteKeyEnv}</code> để nhận yêu cầu hỗ trợ.
-              </p>
-              <small>Không dùng API Key trong trình duyệt.</small>
-            </div>
-          )}
+          <div className="demo-widget-setup">
+            <Sparkles size={22} />
+            <strong>Widget đang chờ cấu hình</strong>
+            <p>
+              Thêm Site Key công khai của Shop vào biến môi trường
+              <code>{store.siteKeyEnv}</code> (hoặc <code>?siteKey=...</code>) để nhúng Widget hỗ trợ.
+            </p>
+            <small>Không dùng API Key trong trình duyệt.</small>
+          </div>
         </section>
       )}
       <button
