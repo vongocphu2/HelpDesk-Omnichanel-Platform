@@ -84,4 +84,133 @@ describe('IntegrationsService', () => {
       ConflictException,
     );
   });
+
+  it('lists channels within tenant context and masks secret tokens/passwords', async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          channel_id: 'ch-tg-1',
+          channel_name: 'Telegram Shop A',
+          channel_type: 'telegram',
+          config_json: JSON.stringify({
+            telegram_bot_token: 'secret-token-123',
+            telegram_webhook_secret: 'secret-hook-456',
+            bot_username: '@shop_a_bot',
+            is_active: true,
+          }),
+        },
+        {
+          channel_id: 'ch-mail-1',
+          channel_name: 'Email Shop A',
+          channel_type: 'email',
+          config_json: JSON.stringify({
+            imap_host: 'imap.gmail.com',
+            imap_user: 'shopa@example.com',
+            imap_pass: 'app-pass',
+            smtp_from: 'shopa@example.com',
+          }),
+        },
+      ]);
+
+    const dataSource = {
+      transaction: vi.fn(async (cb: (m: { query: typeof query }) => Promise<unknown>) =>
+        cb({ query }),
+      ),
+    };
+
+    const service = new IntegrationsService(dataSource as never);
+    const channels = await service.listChannels('tenant-a-id');
+
+    expect(channels).toHaveLength(2);
+    expect(channels[0]).toMatchObject({
+      channel_id: 'ch-tg-1',
+      name: 'Telegram Shop A',
+      channel_type: 'telegram',
+      address: '@shop_a_bot',
+      is_active: true,
+      config: {
+        bot_username: '@shop_a_bot',
+        has_bot_token: true,
+        has_webhook_secret: true,
+      },
+    });
+    expect(JSON.stringify(channels)).not.toContain('secret-token-123');
+    expect(JSON.stringify(channels)).not.toContain('secret-hook-456');
+    expect(JSON.stringify(channels)).not.toContain('app-pass');
+  });
+
+  it('upserts channel config and preserves existing secret when omitted on update', async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          channel_id: 'ch-tg-1',
+          channel_name: 'Telegram Old',
+          channel_type: 'telegram',
+          config_json: JSON.stringify({
+            telegram_bot_token: 'kept-secret-token',
+            bot_username: '@old_bot',
+          }),
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          channel_id: 'ch-tg-1',
+          channel_name: 'Telegram Shop A',
+          channel_type: 'telegram',
+          config_json: JSON.stringify({
+            telegram_bot_token: 'kept-secret-token',
+            bot_username: '@new_bot',
+            is_active: true,
+          }),
+        },
+      ]);
+
+    const dataSource = {
+      transaction: vi.fn(async (cb: (m: { query: typeof query }) => Promise<unknown>) =>
+        cb({ query }),
+      ),
+    };
+
+    const service = new IntegrationsService(dataSource as never);
+    const updated = await service.upsertChannel('tenant-a-id', {
+      channel_type: 'telegram',
+      channel_name: 'Telegram Shop A',
+      is_active: true,
+      config: {
+        bot_username: '@new_bot',
+        telegram_bot_token: '',
+      },
+    });
+
+    const updateArgs = query.mock.calls[2][1];
+    expect(JSON.parse(updateArgs[2])).toMatchObject({
+      telegram_bot_token: 'kept-secret-token',
+      bot_username: '@new_bot',
+      is_active: true,
+    });
+    expect(updated.address).toBe('@new_bot');
+    expect(updated.config.has_bot_token).toBe(true);
+  });
+
+  it('throws NotFoundException when updating a channelId belonging to another tenant', async () => {
+    const query = vi.fn().mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+    const dataSource = {
+      transaction: vi.fn(async (cb: (m: { query: typeof query }) => Promise<unknown>) =>
+        cb({ query }),
+      ),
+    };
+
+    const service = new IntegrationsService(dataSource as never);
+    await expect(
+      service.upsertChannel(
+        'tenant-a-id',
+        { channel_type: 'telegram', is_active: true },
+        'other-tenant-channel-id',
+      ),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
 });
