@@ -7,15 +7,17 @@ import {
 } from "./services/ticket-triage.js";
 import { ticketService, watchTickets } from "./services/ticket.service.js";
 import { connectInboxSocket } from "./services/socket.js";
+import { authService } from "./services/auth.js";
+import { normalizeMessage, normalizeMessages } from "./services/ticketConversationApi.js";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import SettingsPage from "./SettingsPage.jsx";
 import AssignTicketModal from "./AssignTicketModal.jsx";
 import CustomerPortal from "./pages/CustomerPortal.jsx";
+import DemoStorefront from "./pages/DemoStorefront.jsx";
 import api from "./services/api.js";
 import {
   Activity,
-  ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
   Bell,
@@ -72,62 +74,9 @@ const teamMembers = [
   { name: "Trương Đình Thảo Đoan", email: "thaodoan29082005@gmail.com", role: "agent", roleLabel: "Nhân viên CSKH", initials: "TĐ", color: "blue" },
 ];
 
-const ticketManagementSamples = [];
-
-const PerformanceChart = lazy(() =>
-  import("./DashboardCharts.jsx").then((charts) => ({
-    default: charts.PerformanceChart,
-  })),
-);
-const MessageSourceChart = lazy(() =>
-  import("./DashboardCharts.jsx").then((charts) => ({
-    default: charts.MessageSourceChart,
-  })),
-);
-
-const metrics = [
-  {
-    label: "Tổng số ticket",
-    value: "0",
-    change: "0%",
-    icon: Inbox,
-    tone: "green",
-    sparkline: "0,33 18,29 36,31 54,20 72,24 90,15 108,18 126,8 144,10 160,2",
-  },
-  {
-    label: "Ticket đã xong",
-    value: "0",
-    change: "đạt chuẩn",
-    icon: Check,
-    tone: "blue",
-    sparkline: "0,29 18,33 36,24 54,26 72,17 90,22 108,12 126,14 144,5 160,8",
-  },
-  {
-    label: "Ticket đang chờ",
-    value: "0",
-    change: "Đang trống",
-    icon: Clock3,
-    tone: "amber",
-    down: false,
-    sparkline: "0,5 18,10 36,8 54,18 72,15 90,24 108,21 126,31 144,28 160,39",
-  },
-  {
-    label: "Thời gian phản hồi TB (SLA)",
-    value: "< 2 giờ",
-    change: "đạt mục tiêu",
-    footnote: "SLA chuẩn < 2 giờ",
-    icon: Activity,
-    tone: "coral",
-    neutral: true,
-    sparkline: "0,31 18,24 36,27 54,19 72,22 90,14 108,17 126,10 144,12 160,5",
-  },
-];
-
-const tickets = [];
+const DashboardCharts = lazy(() => import("./DashboardCharts.jsx"));
 
 const activity = [];
-
-const initialConversations = [];
 
 function getTeamMember(identity) {
   return (
@@ -143,7 +92,9 @@ function getTeamMember(identity) {
 function getUserDisplay(user) {
   const roleKey = String(user?.role || "admin").toLowerCase();
   const roleLabel =
-    roleKey === "admin"
+    roleKey === "platform_admin"
+      ? "Quản trị nền tảng"
+      : roleKey === "admin"
       ? "Quản trị viên"
       : roleKey === "manager"
         ? "Quản lý CSKH"
@@ -255,8 +206,6 @@ function calculateSla(dateInput, isUrgent) {
   return { sla: `Còn ${hours} giờ ${mins > 0 ? `${mins}p` : ""}`.trim(), slaPercent: percent };
 }
 
-const unifiedTickets = [];
-
 function sortTicketsUrgentFirst(a, b) {
   const bumpDiff = Number(Boolean(b.isAiBumped)) - Number(Boolean(a.isAiBumped));
   if (bumpDiff !== 0) return bumpDiff;
@@ -331,9 +280,68 @@ function TriageDetails({ ticket }) {
   </section>;
 }
 
+function formatOrderAmount(amount, currency = "VND") {
+  const numericAmount = Number(amount);
+  if (!Number.isFinite(numericAmount)) return "Chưa có giá";
+  try {
+    return new Intl.NumberFormat("vi-VN", {
+      style: "currency",
+      currency: currency || "VND",
+      maximumFractionDigits: 0,
+    }).format(numericAmount);
+  } catch {
+    return `${numericAmount.toLocaleString("vi-VN")} ${currency || "VND"}`;
+  }
+}
+
+function OrderCard({ order }) {
+  const items = Array.isArray(order?.items) ? order.items : [];
+  return (
+    <section className="ticket-detail-panel order-card" aria-label="Thông tin đơn hàng">
+      <h3>
+        <FileText size={15} /> Đơn hàng
+      </h3>
+      {order ? (
+        <>
+          <div className="ticket-detail-panel-row">
+            <span>Mã đơn</span>
+            <strong>{order.external_order_id || "Chưa có mã"}</strong>
+          </div>
+          <div className="ticket-detail-panel-row">
+            <span>Trạng thái</span>
+            <strong>{order.status || "Chưa cập nhật"}</strong>
+          </div>
+          <div className="ticket-detail-panel-row">
+            <span>Tổng tiền</span>
+            <strong>{formatOrderAmount(order.total_amount, order.currency)}</strong>
+          </div>
+          {items.length > 0 ? (
+            <ul className="order-items">
+              {items.map((item, index) => (
+                <li key={`${item.sku || item.name || "item"}-${index}`}>
+                  <span>
+                    <strong>{item.name || "Sản phẩm"}</strong>
+                    <small>{item.sku || "Không có SKU"} · SL {item.qty ?? 0}</small>
+                  </span>
+                  <strong>{formatOrderAmount(item.price, order.currency)}</strong>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="order-empty">Đơn hàng chưa có sản phẩm.</p>
+          )}
+        </>
+      ) : (
+        <p className="order-empty">Ticket này chưa liên kết đơn hàng.</p>
+      )}
+    </section>
+  );
+}
+
 function mergeConversationMessages(existing = [], incoming = []) {
   const byId = new Map();
-  for (const item of [...existing, ...incoming]) {
+  for (const rawItem of [...existing, ...incoming]) {
+    const item = normalizeMessage(rawItem);
     if (!item || typeof item !== "object") continue;
     const key =
       item.message_id ||
@@ -478,9 +486,12 @@ function InboxScreen({ initialQuery = "", currentUser }) {
               ...getTicketTriage(rt),
               id:
                 rt.ticket_code ||
+                rt.ticket_id ||
                 rt.id ||
-                `#TK-${String(rt.id).slice(0, 4)}`,
+                "Ticket",
               ticketUuid: rt.ticket_id || rt.id || "",
+              isUrgentBumped: rt.is_urgent_bumped === true,
+              orderMetadata: rt.order_metadata || null,
               customer: custName,
               initials: rawInitials || "KH",
               email:
@@ -590,9 +601,7 @@ function InboxScreen({ initialQuery = "", currentUser }) {
           { page: 1, limit: 100 },
           { signal: controller.signal },
         );
-        let allMsgs = Array.isArray(firstPage?.messages)
-          ? firstPage.messages
-          : [];
+        let allMsgs = normalizeMessages(firstPage?.messages);
         const totalPages = Number(firstPage?.totalPages || 1);
         for (let p = 2; p <= Math.min(totalPages, 10); p += 1) {
           if (cancelled) return;
@@ -602,19 +611,12 @@ function InboxScreen({ initialQuery = "", currentUser }) {
             { signal: controller.signal },
           );
           if (Array.isArray(nextPage?.messages)) {
-            allMsgs = [...allMsgs, ...nextPage.messages];
+            allMsgs = [...allMsgs, ...normalizeMessages(nextPage.messages)];
           }
         }
         if (!cancelled) {
           setConversationMessages((prev) =>
-            mergeConversationMessages(
-              prev.filter(
-                (item) =>
-                  item.deliveryWarning ||
-                  allMsgs.some((m) => m.message_id === item.message_id),
-              ),
-              allMsgs,
-            ),
+            mergeConversationMessages(prev, allMsgs),
           );
           setConversationLoading(false);
         }
@@ -656,7 +658,7 @@ function InboxScreen({ initialQuery = "", currentUser }) {
               .then((res) => {
                 if (Array.isArray(res?.messages)) {
                   setConversationMessages((prev) =>
-                    mergeConversationMessages(prev, res.messages),
+                    mergeConversationMessages(prev, normalizeMessages(res.messages)),
                   );
                 }
               })
@@ -701,15 +703,17 @@ function InboxScreen({ initialQuery = "", currentUser }) {
         ) {
           setConversationMessages((prev) =>
             mergeConversationMessages(prev, [
-              {
+                normalizeMessage({
                 message_id: payload.message_id,
+                  ticket_id: payload.ticket_id,
+                  ticket_code: payload.ticket_code,
                 sender_type: payload.sender_type || "customer",
                 sender_name:
                   payload.sender_type === "customer" ? active.customer : null,
                 content: payload.content || "",
                 created_at: payload.created_at || new Date().toISOString(),
                 is_ai_draft: Boolean(payload.is_ai_draft),
-              },
+              }),
             ]),
           );
         }
@@ -746,6 +750,7 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                 status: nextStatus,
                 priority: nextPriority,
                 isAiBumped: nextBumped,
+                isUrgentBumped: nextBumped,
                 priorityLabel: getTicketPriorityLabel(nextPriority, nextBumped),
                 priorityTone: isUrgent
                   ? "urgent"
@@ -789,6 +794,7 @@ function InboxScreen({ initialQuery = "", currentUser }) {
               return {
                 ...item,
                 ...triage,
+                isUrgentBumped: payload.is_urgent_bumped === true,
                 priority: nextPriority,
                 priorityLabel: getTicketPriorityLabel(
                   nextPriority,
@@ -876,7 +882,11 @@ function InboxScreen({ initialQuery = "", currentUser }) {
 
     setAiDraftLoading(true);
     try {
-      const result = await ticketService.getSmartReply(selectedTicket.id);
+      const response = await api.get(
+        `/tickets/${encodeURIComponent(selectedTicket.id)}/smart-reply`,
+        { timeout: 60000 },
+      );
+      const result = response?.data?.data || response?.data || response;
       if (!result?.draft || !String(result.draft).trim()) {
         throw new Error("AI không trả về nội dung gợi ý hợp lệ.");
       }
@@ -1209,6 +1219,9 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                 >
                   <span className="unified-ticket-topline">
                     <span className="unified-ticket-id">{ticket.id}</span>
+                    {ticket.isUrgentBumped && (
+                      <span className="urgent-flag">URGENT</span>
+                    )}
                     <span
                       className={`unified-channel-badge channel-tone-${ticket.channelTone}`}
                     >
@@ -1735,14 +1748,14 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                                   );
                                 }}
                               >
-                                <Sparkles size={15} /> 1-Click Apply &amp; Insert
+                                <Sparkles size={15} /> Insert vào ô soạn
                               </button>
                               <button
                                 type="button"
                                 className="ai-regenerate-button"
                                 onClick={() => void handleGenerateAiDraft(true)}
                               >
-                                Tạo lại nháp
+                                Tạo lại gợi ý AI
                               </button>
                             </div>
                           </>
@@ -1764,7 +1777,7 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                   <Sparkles size={15} />{" "}
                   {aiDraftLoading
                     ? "Đang tạo bản nháp AI..."
-                    : "Generate AI Draft Reply"}
+                    : "Tạo gợi ý AI"}
                 </button>
                 <form className="unified-reply-composer" onSubmit={sendReply}>
                   <textarea
@@ -1846,6 +1859,8 @@ function InboxScreen({ initialQuery = "", currentUser }) {
                   </strong>
                 </div>
               </div>
+
+              <OrderCard order={selectedTicket.orderMetadata} />
 
               <div className="ticket-detail-panel">
                 <h3>
@@ -2215,117 +2230,21 @@ function Sidebar({
             <X size={19} />
           </button>
         </a>
-        <div className="workspace-switcher-anchor" ref={workspaceRef}>
-          <button
-            className={`workspace-switcher ${workspaceMenuOpen ? "workspace-switcher-open" : ""}`}
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={workspaceMenuOpen}
-            onClick={() => setWorkspaceMenuOpen((current) => !current)}
-          >
+        <div className="workspace-switcher-anchor">
+          <div className="workspace-switcher" aria-label="Shop đang đăng nhập">
             <span className="workspace-mark">
-              {selectedWorkspace.name.slice(0, 1).toUpperCase()}
+              {currentUser?.tenant_id ? "S" : "H"}
             </span>
             <span className="workspace-copy">
-              <strong>{selectedWorkspace.name}</strong>
-              <small>{selectedWorkspace.plan}</small>
+              <strong>Shop hiện tại</strong>
+              <small>Được xác định từ phiên đăng nhập</small>
             </span>
-            <ChevronDown
-              className="workspace-switcher-chevron"
-              size={15}
-              style={{
-                transform: workspaceMenuOpen
-                  ? "rotate(180deg)"
-                  : "rotate(0deg)",
-              }}
-            />
-          </button>
-          {workspaceMenuOpen && (
-            <div
-              className="workspace-dropdown"
-              role="menu"
-              aria-label="Chọn workspace"
-            >
-              <span className="workspace-dropdown-label">
-                KHÔNG GIAN LÀM VIỆC
-              </span>
-              {workspaces.map((workspace) => (
-                <button
-                  className="workspace-option"
-                  key={workspace.id}
-                  role="menuitemradio"
-                  aria-checked={workspace.id === selectedWorkspaceId}
-                  onClick={() => {
-                    setSelectedWorkspaceId(workspace.id);
-                    setWorkspaceMenuOpen(false);
-                  }}
-                >
-                  <span className="workspace-option-mark">
-                    <Building2 size={15} />
-                  </span>
-                  <span className="workspace-option-copy">
-                    <strong>{workspace.name}</strong>
-                    <small>{workspace.plan}</small>
-                  </span>
-                  {workspace.id === selectedWorkspaceId && (
-                    <Check className="workspace-selected-check" size={16} />
-                  )}
-                </button>
-              ))}
-              <span className="workspace-dropdown-divider" />
-              {userDisplay.roleKey === "admin" ? (
-                <>
-                  <button
-                    className="workspace-action"
-                    role="menuitem"
-                    onClick={() => {
-                      setNewWorkspaceName("");
-                      setWorkspaceMenuOpen(false);
-                      setCreateWorkspaceOpen(true);
-                    }}
-                  >
-                    <Plus size={15} /> Tạo không gian làm việc mới
-                  </button>
-                  <button
-                    className="workspace-action"
-                    role="menuitem"
-                    onClick={() => {
-                      setWorkspaceMenuOpen(false);
-                      openSettings({ tab: "workspace" });
-                    }}
-                  >
-                    <Settings size={15} /> Cài đặt không gian làm việc
-                  </button>
-                  <button
-                    className="workspace-action workspace-upgrade-action"
-                    role="menuitem"
-                    onClick={() => {
-                      setWorkspaceMenuOpen(false);
-                      setPlansOpen(true);
-                    }}
-                  >
-                    <Sparkles size={15} /> Nâng cấp gói dịch vụ{" "}
-                    <ArrowRight size={14} />
-                  </button>
-                </>
-              ) : (
-                <div
-                  style={{
-                    padding: "8px 12px",
-                    fontSize: "11px",
-                    color: "#6b7280",
-                    lineHeight: 1.4,
-                  }}
-                >
-                  Quyền hiện tại: <strong>{userDisplay.roleLabel}</strong>. Chỉ
-                  Quản trị viên mới được tạo hoặc nâng cấp Workspace.
-                </div>
-              )}
-            </div>
-          )}
+          </div>
         </div>
         <p className="nav-caption">
-          {userDisplay.roleKey === "admin"
+          {userDisplay.roleKey === "platform_admin"
+            ? "QUẢN TRỊ NỀN TẢNG"
+            : userDisplay.roleKey === "admin"
             ? "KHÔNG GIAN QUẢN TRỊ (ADMIN)"
             : userDisplay.roleKey === "manager"
               ? "KHÔNG GIAN QUẢN LÝ (MANAGER)"
@@ -2333,7 +2252,8 @@ function Sidebar({
         </p>
         <nav className="nav-list" aria-label="Menu chính">
           {[
-            ...(userDisplay.roleKey !== "agent"
+            ...(userDisplay.roleKey !== "agent" &&
+            userDisplay.roleKey !== "platform_admin"
               ? [
                   {
                     label: "Dashboard",
@@ -2345,21 +2265,25 @@ function Sidebar({
                   },
                 ]
               : []),
-            {
-              label: "Unified Inbox",
-              title: "Hộp thư",
-              icon: Inbox,
-              badge: stats?.pending > 0 ? String(stats.pending) : null,
-            },
-            {
-              label: "Ticket List",
-              title:
-                userDisplay.roleKey === "manager"
-                  ? "Điều phối yêu cầu"
-                  : "Danh sách yêu cầu",
-              icon: FileText,
-              badge: stats?.total > 0 ? String(stats.total) : null,
-            },
+            ...(userDisplay.roleKey === "platform_admin"
+              ? []
+              : [
+                  {
+                    label: "Unified Inbox",
+                    title: "Hộp thư",
+                    icon: Inbox,
+                    badge: stats?.pending > 0 ? String(stats.pending) : null,
+                  },
+                  {
+                    label: "Ticket List",
+                    title:
+                      userDisplay.roleKey === "manager"
+                        ? "Điều phối yêu cầu"
+                        : "Danh sách yêu cầu",
+                    icon: FileText,
+                    badge: stats?.total > 0 ? String(stats.total) : null,
+                  },
+                ]),
             {
               label: "Settings",
               title:
@@ -3097,17 +3021,8 @@ function Header({
 
 function MetricCard({ metric }) {
   const Icon = metric.icon;
-  const Trend = metric.down ? ArrowDownRight : ArrowUpRight;
   return (
     <article className="metric-card">
-      <svg
-        className={`metric-sparkline metric-sparkline-${metric.tone}`}
-        viewBox="0 0 160 44"
-        preserveAspectRatio="none"
-        aria-hidden="true"
-      >
-        <polyline points={metric.sparkline} />
-      </svg>
       <div className="metric-top">
         <span className={`metric-icon metric-${metric.tone}`}>
           <Icon size={18} />
@@ -3122,12 +3037,11 @@ function MetricCard({ metric }) {
         <span
           className={`metric-change ${metric.down ? "down" : ""} ${metric.neutral ? "neutral" : ""}`}
         >
-          {!metric.neutral && <Trend size={14} />}
           {metric.change}
         </span>
       </div>
       <p className="metric-footnote">
-        {metric.footnote ?? "so với tuần trước"}
+        {metric.footnote ?? "Dữ liệu theo tenant hiện tại"}
       </p>
     </article>
   );
@@ -3183,9 +3097,8 @@ function ActivityPanel() {
           ))}
         </div>
         <span>
-          <strong>{teamMembers.length} thành viên</strong> đang trực tuyến
+          <strong>{teamMembers.length} thành viên</strong> trong nhóm hỗ trợ
         </span>
-        <i className="online-indicator" />
       </div>
     </section>
   );
@@ -3217,7 +3130,8 @@ function TicketTable({ onViewAll }) {
         const apiPriority = normalizeTicketPriority(rt.priority);
         return {
           ...getTicketTriage(rt),
-          id: rt.ticket_code || rt.id || `#TK-${String(rt.id).slice(0, 4)}`,
+          id: rt.ticket_code || rt.ticket_id || rt.id || "Ticket",
+          isUrgentBumped: rt.is_urgent_bumped === true,
           subject: rt.subject || "Yêu cầu hỗ trợ",
           name: custName,
           initials: rawInitials || "KH",
@@ -3286,6 +3200,9 @@ function TicketTable({ onViewAll }) {
                       <Avatar initials={ticket.initials} color={ticket.color} />
                       <div className="ticket-copy">
                         <strong>{ticket.subject}</strong>
+                        {ticket.isUrgentBumped && (
+                          <span className="urgent-flag">URGENT</span>
+                        )}
                         <TriageBadge ticket={ticket} />
                         {ticket.isAiBumped && <span className="ai-bump-label">AI nâng ưu tiên · Khẩn cấp</span>}
                         <span>
@@ -3435,8 +3352,10 @@ function TicketManagement({ initialSearch = "", currentUser }) {
               ...getTicketTriage(rt),
               id:
                 rt.ticket_code ||
+                rt.ticket_id ||
                 rt.id ||
-                `#TK-${String(rt.id).slice(0, 4)}`,
+                "Ticket",
+              isUrgentBumped: rt.is_urgent_bumped === true,
               subject: rt.subject || "Yêu cầu hỗ trợ",
               preview: firstMsg
                 ? firstMsg.slice(0, 75) + "..."
@@ -3867,6 +3786,9 @@ function TicketManagement({ initialSearch = "", currentUser }) {
                         <span className="management-ticket-subject">
                           {ticket.subject}
                         </span>
+                        {ticket.isUrgentBumped && (
+                          <span className="urgent-flag">URGENT</span>
+                        )}
                         <small>{ticket.preview}</small>
                         <TriageBadge ticket={ticket} />
                       </div>
@@ -4296,7 +4218,19 @@ function RoleWorkspaceBanner({ currentUser, onNavigate }) {
   const userDisplay = getUserDisplay(currentUser);
   const roleKey = userDisplay.roleKey;
   const config =
-    roleKey === "admin"
+    roleKey === "platform_admin"
+      ? {
+          tone: "admin",
+          badge: "QUẢN TRỊ NỀN TẢNG",
+          desc: "Quản lý các Shop, khóa tích hợp và mã nhúng website trên toàn nền tảng.",
+          actions: [
+            {
+              label: "Quản lý Shop",
+              onClick: () => onNavigate("Settings", { tab: "workspace" }),
+            },
+          ],
+        }
+      : roleKey === "admin"
       ? {
           tone: "admin",
           badge: "👑 KHÔNG GIAN QUẢN TRỊ VIÊN (ADMIN)",
@@ -4424,19 +4358,10 @@ function AuthPage({ mode, onLogin }) {
     setSubmitting(true);
 
     try {
-      const response = await api.post("/auth/login", {
-        shop_slug: String(formData.get("shop_slug")).trim().toLowerCase(),
+      const session = await authService.login({
         email: email.trim(),
         password,
       });
-
-      const session = response.data;
-
-      if (!session?.access_token || !session?.user?.user_id) {
-        throw new Error("Phản hồi đăng nhập không hợp lệ.");
-      }
-
-      localStorage.setItem("token", session.access_token);
 
       if (rememberMe) {
         localStorage.setItem("helpdesk-remembered-email", email.trim());
@@ -4530,15 +4455,6 @@ function AuthPage({ mode, onLogin }) {
           )}
 
           <form className="auth-form" onSubmit={handleSubmit}>
-            {!isRegister && (
-              <label className="auth-field" htmlFor="authShop">
-                <span>Mã cửa hàng</span>
-                <span className="auth-input-wrap">
-                  <input id="authShop" name="shop_slug" defaultValue="shop-a"
-                    maxLength={80} autoCapitalize="none" required />
-                </span>
-              </label>
-            )}
             {isRegister && (
               <label className="auth-field" htmlFor="fullName">
                 <span>Họ và tên</span>
@@ -4683,7 +4599,7 @@ function AuthPage({ mode, onLogin }) {
                 <span>Chọn nhanh tài khoản theo vai trò</span>
                 <small>RBAC 3 Vai trò</small>
               </div>
-              {teamMembers.slice(0, 3).map((member) => (
+              {teamMembers.map((member) => (
                 <button
                   className="quick-login-button"
                   type="button"
@@ -4768,8 +4684,13 @@ function App() {
           throw new Error("INVALID_SESSION_RESPONSE");
         }
 
-        setCurrentUser(response.data);
-        if (String(response.data.role || "").toLowerCase() === "agent") {
+        const user = authService.saveUser(response.data);
+        setCurrentUser(user);
+        const role = String(user.role || "").toLowerCase();
+        if (role === "platform_admin") {
+          setActive("Settings");
+          setSettingsTab("workspace");
+        } else if (role === "agent") {
           setActive("Unified Inbox");
         }
       } catch (error) {
@@ -4798,7 +4719,11 @@ function App() {
   useEffect(() => {
     const publicPaths = ["/login", "/register", "/portal", "/customer-portal"];
 
-    if (!currentUser || publicPaths.includes(pathname)) return;
+    if (
+      !currentUser ||
+      publicPaths.includes(pathname) ||
+      pathname.startsWith("/demo-storefront/")
+    ) return;
     let isMounted = true;
     const fetchStats = () => {
       if (typeof ticketService !== "undefined" && ticketService.getTickets) {
@@ -4839,37 +4764,36 @@ function App() {
     {
       label: "Tổng số ticket",
       value: String(dashboardStats.total),
-      change: dashboardStats.total > 0 ? "+100%" : "0%",
+      change: "—",
       icon: Inbox,
       tone: "green",
-      sparkline: "0,33 18,29 36,31 54,20 72,24 90,15 108,18 126,8 144,10 160,2",
+      footnote: "Ticket theo tenant hiện tại",
     },
     {
       label: "Ticket đã xong",
       value: String(dashboardStats.resolved),
-      change: dashboardStats.resolved > 0 ? "đạt chuẩn" : "0",
+      change: "—",
       icon: Check,
       tone: "blue",
-      sparkline: "0,29 18,33 36,24 54,26 72,17 90,22 108,12 126,14 144,5 160,8",
+      footnote: "Đã giải quyết / đóng",
     },
     {
       label: "Ticket đang chờ",
       value: String(dashboardStats.pending),
-      change: dashboardStats.pending > 0 ? `${dashboardStats.pending} cần xử lý` : "Đang trống",
+      change: "—",
       icon: Clock3,
       tone: "amber",
       down: dashboardStats.pending > 0,
-      sparkline: "0,5 18,10 36,8 54,18 72,15 90,24 108,21 126,31 144,28 160,39",
+      footnote: "Tổng trừ ticket đã giải quyết",
     },
     {
       label: "Thời gian phản hồi TB (SLA)",
-      value: "< 2 giờ",
-      change: "đạt mục tiêu",
-      footnote: "SLA chuẩn < 2 giờ",
+      value: "—",
+      change: "Chưa có dữ liệu",
+      footnote: "Đang chờ API dashboard",
       icon: Activity,
       tone: "coral",
       neutral: true,
-      sparkline: "0,31 18,24 36,27 54,19 72,22 90,14 108,17 126,10 144,12 160,5",
     },
   ];
 
@@ -4899,6 +4823,8 @@ function App() {
         ? "Đăng nhập | HelpDesk"
         : pathname === "/register"
           ? "Đăng ký | HelpDesk"
+          : pathname.startsWith("/demo-storefront/")
+            ? "Demo Storefront | HelpDesk"
           : "HelpDesk | Tổng quan";
   }, [pathname]);
 
@@ -4912,7 +4838,12 @@ function App() {
           setAuthChecking(false);
           setAuthCheckError("");
           const nextRole = String(user?.role || "").toLowerCase();
-          setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
+          if (nextRole === "platform_admin") {
+            setActive("Settings");
+            setSettingsTab("workspace");
+          } else {
+            setActive(nextRole === "agent" ? "Unified Inbox" : "Dashboard");
+          }
           routeNavigate("/", { replace: true });
         }}
       />
@@ -4932,11 +4863,22 @@ function App() {
   }
 
   if (pathname === "/customer-portal" || pathname === "/portal") {
+    const siteKey = new URLSearchParams(window.location.search).get("siteKey");
+    const embedded =
+      new URLSearchParams(window.location.search).get("embedded") === "1";
     return (
       <CustomerPortal
-        onSubmitTicket={(payload) => ticketService.createTicket(payload)}
+        embedded={embedded}
+        onSubmitTicket={(payload) =>
+          ticketService.createTicket(payload, { siteKey })
+        }
       />
     );
+  }
+
+  if (pathname.startsWith("/demo-storefront/")) {
+    const shopSlug = pathname.split("/")[2] ?? "";
+    return <DemoStorefront shopSlug={shopSlug} />;
   }
 
   if (authChecking) {
@@ -4972,7 +4914,7 @@ function App() {
     }
   };
   const handleLogout = () => {
-    localStorage.removeItem("token");
+    authService.clearSession();
     setCurrentUser(null);
     setAuthCheckError("");
     setGlobalSearchOpen(false);
@@ -5057,22 +4999,14 @@ function App() {
               <Suspense
                 fallback={
                   <div
-                    className="panel dashboard-chart-fallback"
-                    aria-label="Đang tải biểu đồ ticket"
-                  />
+                    className="panel dashboard-chart-fallback dashboard-chart-state"
+                    role="status"
+                  >
+                    Đang tải biểu đồ...
+                  </div>
                 }
               >
-                <PerformanceChart />
-              </Suspense>
-              <Suspense
-                fallback={
-                  <div
-                    className="panel dashboard-chart-fallback"
-                    aria-label="Đang tải biểu đồ nguồn tin nhắn"
-                  />
-                }
-              >
-                <MessageSourceChart />
+                <DashboardCharts />
               </Suspense>
               <ActivityPanel />
             </div>

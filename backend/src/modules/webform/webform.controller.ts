@@ -4,9 +4,13 @@ import {
   HttpCode,
   HttpStatus,
   Post,
+  Req,
+  UseGuards,
   ValidationPipe,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { TenantAccess } from '../auth/tenant-access.decorator.js';
+import { TenantGuard, type TenantRequest } from '../auth/tenant.guard.js';
 import { CreateTicketDto } from '../tickets/dto/create-ticket.dto.js';
 import { WebformService } from './webform.service.js';
 
@@ -19,6 +23,9 @@ export class WebformController {
 
   @Post('submit')
   @HttpCode(HttpStatus.CREATED)
+  @TenantAccess('site-key')
+  @UseGuards(TenantGuard)
+  @ApiHeader({ name: 'X-Site-Key', required: true })
   @ApiOperation({
     summary: 'Tiếp nhận yêu cầu hỗ trợ từ Web Form',
   })
@@ -28,7 +35,8 @@ export class WebformController {
       transform: true,
     }))
     dto: CreateTicketDto,
+    @Req() req: TenantRequest,
   ) {
-    return this.webformService.submit(dto);
+    return this.webformService.submit(dto, req.tenantId);
   }
 }

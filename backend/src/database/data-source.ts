@@ -16,6 +16,8 @@ import { AddTicketTriage1793836800000 } from './migrations/1793836800000-AddTick
 import { AddMultiTenantRls1796000000000 } from './migrations/1796000000000-AddMultiTenantRls.js';
 import { AddShopOrders1796100000000 } from './migrations/1796100000000-AddShopOrders.js';
 import { MultiTenantTelegramConstraints1796200000000 } from './migrations/1796200000000-MultiTenantTelegramConstraints.js';
+import { AddPlatformAdminRole1796300000000 } from './migrations/1796300000000-AddPlatformAdminRole.js';
+import { CreateInitialSchema1793000000000 } from './migrations/1793000000000-CreateInitialSchema.js';
 
 await ConfigModule.forRoot({
     envFilePath: ['.env', '../.env'],
@@ -47,6 +49,7 @@ export default new DataSource({
     migrationsTransactionMode: 'all',
 
     migrations: [
+      CreateInitialSchema1793000000000,
       AddTelegramIdentity1793462400000,
       AddTicketTriage1793836800000,
       AddRoundRobinState1794700800000,
@@ -54,5 +57,6 @@ export default new DataSource({
       AddMultiTenantRls1796000000000,
       AddShopOrders1796100000000,
       MultiTenantTelegramConstraints1796200000000,
+      AddPlatformAdminRole1796300000000,
     ],
 });

@@ -12,7 +12,7 @@ import { User } from '../../database/entities/user.entity.js';
 import { withTenant } from '../../database/with-tenant.js';
 import { LoginDto } from './dto/login.dto.js';
 
-const STAFF_ROLES = ['admin', 'manager', 'agent'];
+const STAFF_ROLES = ['admin', 'manager', 'agent', 'platform_admin'];
 const JWT_ISSUER = 'helpdesk-api';
 const JWT_AUDIENCE = 'helpdesk-staff';
 const DEFAULT_SHOP_SLUG = 'shop-a';

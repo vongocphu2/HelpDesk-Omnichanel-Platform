@@ -1,0 +1,574 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  Check,
+  Copy,
+  KeyRound,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+} from "lucide-react";
+import api from "./services/api.js";
+
+function responseData(response) {
+  return response?.data ?? response;
+}
+
+function errorMessage(error) {
+  const message = error.response?.data?.message ?? error.message;
+  return Array.isArray(message) ? message.join(". ") : message;
+}
+
+function makeSlug(value) {
+  return value
+    .toLowerCase()
+    .replace(/đ/g, "d")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "");
+}
+
+export default function WorkspaceSettings({ currentUser }) {
+  const isPlatformAdmin = currentUser?.role === "platform_admin";
+  const [shops, setShops] = useState([]);
+  const [selectedId, setSelectedId] = useState("");
+  const [form, setForm] = useState({ name: "", slug: "" });
+  const [creating, setCreating] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [revealedApiKey, setRevealedApiKey] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  const selectedShop = useMemo(
+    () => shops.find((shop) => shop.tenant_id === selectedId) ?? null,
+    [shops, selectedId],
+  );
+
+  const reload = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = responseData(await api.get("/tenants"));
+      if (!Array.isArray(data))
+        throw new Error("Phản hồi danh sách Shop không hợp lệ.");
+      setShops(data);
+      setSelectedId((current) =>
+        data.some((shop) => shop.tenant_id === current)
+          ? current
+          : (data[0]?.tenant_id ?? ""),
+      );
+    } catch (requestError) {
+      setError(errorMessage(requestError) || "Không tải được danh sách Shop.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void reload();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedShop || creating) return;
+    setForm({ name: selectedShop.name, slug: selectedShop.slug });
+  }, [selectedShop, creating]);
+
+  const updateShop = (shop) => {
+    setShops((current) =>
+      current.map((item) => (item.tenant_id === shop.tenant_id ? shop : item)),
+    );
+  };
+
+  const saveShop = async (event) => {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+
+    try {
+      if (creating) {
+        const result = responseData(
+          await api.post("/tenants", {
+            name: form.name.trim(),
+            slug: form.slug.trim(),
+          }),
+        );
+        if (!result?.tenant || !result?.api_key) {
+          throw new Error("Máy chủ không trả đủ thông tin Shop và API key.");
+        }
+        setShops((current) =>
+          [...current, result.tenant].sort((a, b) =>
+            a.name.localeCompare(b.name),
+          ),
+        );
+        setSelectedId(result.tenant.tenant_id);
+        setRevealedApiKey(result.api_key);
+        setCreating(false);
+        setNotice(
+          "Đã tạo Shop. Sao chép API key ngay; key này chỉ hiển thị một lần.",
+        );
+      } else if (selectedShop) {
+        const shop = responseData(
+          await api.patch(`/tenants/${selectedShop.tenant_id}`, {
+            name: form.name.trim(),
+            slug: form.slug.trim(),
+          }),
+        );
+        updateShop(shop);
+        setNotice("Đã lưu thông tin Shop.");
+      }
+    } catch (requestError) {
+      setError(errorMessage(requestError) || "Không lưu được thông tin Shop.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const rotateKey = async (kind) => {
+    if (!selectedShop || saving) return;
+    const label = kind === "api-key" ? "API key" : "Site key";
+    if (!window.confirm(`Xoay vòng ${label}? Key hiện tại sẽ mất hiệu lực.`))
+      return;
+
+    setSaving(true);
+    setError("");
+    setNotice("");
+    setRevealedApiKey("");
+    try {
+      const result = responseData(
+        await api.post(`/tenants/${selectedShop.tenant_id}/rotate-${kind}`),
+      );
+      if (!result?.tenant)
+        throw new Error("Máy chủ trả về dữ liệu Shop không hợp lệ.");
+      updateShop(result.tenant);
+      if (kind === "api-key") {
+        if (!result.api_key) throw new Error("Máy chủ không trả API key mới.");
+        setRevealedApiKey(result.api_key);
+        setNotice(
+          "API key mới chỉ hiển thị lần này. Cập nhật các hệ thống đang tích hợp.",
+        );
+      } else {
+        setNotice(
+          "Site key đã được xoay vòng. Cập nhật mã nhúng trên website.",
+        );
+      }
+    } catch (requestError) {
+      setError(errorMessage(requestError) || `Không thể xoay vòng ${label}.`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const setShopStatus = async (status) => {
+    if (!selectedShop || saving) return;
+    const message =
+      status === "inactive"
+        ? `Vô hiệu hóa Shop "${selectedShop.name}"? Các key của Shop sẽ ngừng hoạt động.`
+        : `Kích hoạt lại Shop "${selectedShop.name}"?`;
+    if (!window.confirm(message)) return;
+
+    setSaving(true);
+    setError("");
+    setNotice("");
+    setRevealedApiKey("");
+    try {
+      const shop = responseData(
+        await api.patch(`/tenants/${selectedShop.tenant_id}`, { status }),
+      );
+      updateShop(shop);
+      setNotice(
+        status === "inactive"
+          ? "Shop đã được vô hiệu hóa."
+          : "Shop đã được kích hoạt.",
+      );
+    } catch (requestError) {
+      setError(
+        errorMessage(requestError) || "Không cập nhật được trạng thái Shop.",
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const deleteShop = async () => {
+    if (!selectedShop || saving) return;
+    if (
+      !window.confirm(
+        `Vô hiệu hóa Shop "${selectedShop.name}"? Dữ liệu vẫn được giữ lại.`,
+      )
+    )
+      return;
+
+    setSaving(true);
+    setError("");
+    setNotice("");
+    setRevealedApiKey("");
+    try {
+      const shop = responseData(
+        await api.delete(`/tenants/${selectedShop.tenant_id}`),
+      );
+      updateShop(shop);
+      setNotice("Shop đã được vô hiệu hóa; dữ liệu vẫn được giữ lại.");
+    } catch (requestError) {
+      setError(errorMessage(requestError) || "Không thể vô hiệu hóa Shop.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const portalUrl = selectedShop
+    ? `${window.location.origin}/customer-portal?siteKey=${encodeURIComponent(selectedShop.site_key)}`
+    : "";
+  const embedScript = portalUrl
+    ? `<script>
+(function () {
+  var frame = document.createElement("iframe");
+  frame.src = ${JSON.stringify(portalUrl)};
+  frame.title = "Liên hệ hỗ trợ";
+  frame.loading = "lazy";
+  frame.style.cssText = "width:100%;height:680px;border:0;border-radius:12px";
+  document.currentScript.insertAdjacentElement("afterend", frame);
+})();
+</script>`
+    : "";
+
+  const copyText = async (text, message) => {
+    setError("");
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setNotice(message);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch (copyError) {
+      setError(
+        errorMessage(copyError) || "Trình duyệt không cho phép sao chép.",
+      );
+    }
+  };
+
+  return (
+    <div className="settings-section-stack workspace-settings">
+      <section className="settings-card workspace-shop-card">
+        <div className="settings-card-heading workspace-shop-heading">
+          <div>
+            <h3>{isPlatformAdmin ? "Quản lý Shop" : "Workspace hiện tại"}</h3>
+            <p>
+              {isPlatformAdmin
+                ? "Tạo và quản lý các Shop trên nền tảng."
+                : "Cập nhật thông tin và khóa tích hợp cho Shop của bạn."}
+            </p>
+          </div>
+          {isPlatformAdmin && !creating && (
+            <button
+              type="button"
+              className="settings-primary-button"
+              onClick={() => {
+                setError("");
+                setNotice("");
+                setForm({ name: "", slug: "" });
+                setCreating(true);
+              }}
+            >
+              <Plus size={15} /> Tạo Shop
+            </button>
+          )}
+        </div>
+
+        {loading && !creating ? (
+          <p className="workspace-settings-status" role="status">
+            Đang tải Shop...
+          </p>
+        ) : creating ? (
+          <form className="workspace-shop-form" onSubmit={saveShop}>
+            <label className="settings-field">
+              <span>Tên Shop</span>
+              <input
+                required
+                minLength={2}
+                maxLength={150}
+                value={form.name}
+                onChange={(event) =>
+                  setForm({
+                    name: event.target.value,
+                    slug: makeSlug(event.target.value),
+                  })
+                }
+              />
+            </label>
+            <label className="settings-field">
+              <span>Slug Shop</span>
+              <input
+                required
+                minLength={2}
+                maxLength={80}
+                pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
+                value={form.slug}
+                onChange={(event) =>
+                  setForm({ ...form, slug: event.target.value.toLowerCase() })
+                }
+              />
+              <small>Chỉ dùng chữ thường, số và dấu gạch nối.</small>
+            </label>
+            <footer className="workspace-shop-actions">
+              <button
+                type="button"
+                className="workspace-secondary-button"
+                onClick={() => setCreating(false)}
+              >
+                Hủy
+              </button>
+              <button
+                className="settings-save-button"
+                type="submit"
+                disabled={saving}
+              >
+                <Check size={15} /> {saving ? "Đang tạo..." : "Tạo Shop"}
+              </button>
+            </footer>
+          </form>
+        ) : error && shops.length === 0 ? (
+          <p className="workspace-settings-message is-error" role="alert">
+            {error}
+          </p>
+        ) : shops.length === 0 ? (
+          <p className="workspace-settings-status">
+            Tài khoản chưa có Shop khả dụng.
+          </p>
+        ) : (
+          <>
+            {isPlatformAdmin && shops.length > 1 && (
+              <label className="settings-field workspace-shop-picker">
+                <span>Shop</span>
+                <select
+                  value={selectedShop?.tenant_id ?? ""}
+                  onChange={(event) => {
+                    setSelectedId(event.target.value);
+                    setNotice("");
+                    setError("");
+                    setRevealedApiKey("");
+                    setCopied(false);
+                  }}
+                >
+                  {shops.map((shop) => (
+                    <option key={shop.tenant_id} value={shop.tenant_id}>
+                      {shop.name} ({shop.slug})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {selectedShop && (
+              <>
+                <div className="workspace-shop-meta">
+                  <span
+                    className={`workspace-shop-status status-${selectedShop.status}`}
+                  >
+                    {selectedShop.status === "active"
+                      ? "Đang hoạt động"
+                      : "Đã vô hiệu hóa"}
+                  </span>
+                  <span className="workspace-shop-id">
+                    {selectedShop.tenant_id}
+                  </span>
+                </div>
+                <form className="workspace-shop-form" onSubmit={saveShop}>
+                  <label className="settings-field">
+                    <span>Tên Shop</span>
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={150}
+                      value={form.name}
+                      onChange={(event) =>
+                        setForm({ ...form, name: event.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>Slug Shop</span>
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={80}
+                      pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
+                      value={form.slug}
+                      onChange={(event) =>
+                        setForm({
+                          ...form,
+                          slug: event.target.value.toLowerCase(),
+                        })
+                      }
+                    />
+                  </label>
+                  <footer className="workspace-shop-actions">
+                    <span>
+                      API key:{" "}
+                      {selectedShop.api_key_configured
+                        ? "Đã cấu hình"
+                        : "Chưa cấu hình"}
+                    </span>
+                    <button
+                      className="settings-save-button"
+                      type="submit"
+                      disabled={saving}
+                    >
+                      <Check size={15} />{" "}
+                      {saving ? "Đang lưu..." : "Lưu thay đổi"}
+                    </button>
+                  </footer>
+                </form>
+                {isPlatformAdmin && (
+                  <div className="workspace-shop-admin-actions">
+                    {selectedShop.status === "active" ? (
+                      <button
+                        type="button"
+                        className="workspace-danger-button"
+                        disabled={
+                          saving ||
+                          selectedShop.tenant_id === currentUser?.tenant_id
+                        }
+                        title={
+                          selectedShop.tenant_id === currentUser?.tenant_id
+                            ? "Không thể vô hiệu hóa Shop đang gắn với tài khoản platform admin."
+                            : undefined
+                        }
+                        onClick={deleteShop}
+                      >
+                        <Trash2 size={15} /> Vô hiệu hóa Shop
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="workspace-secondary-button"
+                        disabled={saving}
+                        onClick={() => setShopStatus("active")}
+                      >
+                        Kích hoạt Shop
+                      </button>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {(error || notice) && (shops.length > 0 || creating) && (
+          <p
+            className={`workspace-settings-message ${error ? "is-error" : ""}`}
+            role={error ? "alert" : "status"}
+          >
+            {error || notice}
+          </p>
+        )}
+      </section>
+
+      {selectedShop && selectedShop.status === "active" && !creating && (
+        <>
+          <section className="settings-card workspace-key-card">
+            <div className="settings-card-heading">
+              <div>
+                <h3>Khóa tích hợp</h3>
+                <p>
+                  Site key dùng công khai trong widget; API key là bí mật, chỉ
+                  hiển thị khi tạo hoặc xoay vòng.
+                </p>
+              </div>
+            </div>
+            <div className="workspace-key-row">
+              <div>
+                <span className="workspace-key-label">Site key</span>
+                <code>{selectedShop.site_key}</code>
+              </div>
+              <button
+                type="button"
+                className="workspace-secondary-button"
+                disabled={saving}
+                onClick={() => rotateKey("site-key")}
+              >
+                <RefreshCw size={15} /> Xoay Site key
+              </button>
+            </div>
+            <div className="workspace-key-row">
+              <div>
+                <span className="workspace-key-label">API key</span>
+                <span>
+                  {selectedShop.api_key_configured
+                    ? "Đã được cấp"
+                    : "Chưa được cấp"}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="workspace-secondary-button"
+                disabled={saving}
+                onClick={() => rotateKey("api-key")}
+              >
+                <KeyRound size={15} />{" "}
+                {selectedShop.api_key_configured
+                  ? "Xoay API key"
+                  : "Tạo API key"}
+              </button>
+            </div>
+            {revealedApiKey && (
+              <div className="workspace-secret-reveal" role="status">
+                <div>
+                  <strong>
+                    <ShieldCheck size={16} /> Sao chép API key ngay
+                  </strong>
+                  <p>
+                    Key không thể xem lại sau khi đóng hoặc rời khỏi trang này.
+                  </p>
+                </div>
+                <code>{revealedApiKey}</code>
+                <button
+                  type="button"
+                  className="settings-primary-button"
+                  onClick={() =>
+                    copyText(revealedApiKey, "Đã sao chép API key.")
+                  }
+                >
+                  {copied ? <Check size={15} /> : <Copy size={15} />}
+                  {copied ? "Đã sao chép" : "Sao chép"}
+                </button>
+              </div>
+            )}
+          </section>
+
+          <section className="settings-card workspace-embed-card">
+            <div className="settings-card-heading">
+              <div>
+                <h3>Mã nhúng website</h3>
+                <p>
+                  Dán đoạn mã này trước thẻ đóng &lt;/body&gt; trên website của
+                  bạn.
+                </p>
+              </div>
+            </div>
+            <textarea
+              className="workspace-embed-code"
+              aria-label="Mã nhúng widget hỗ trợ"
+              readOnly
+              value={embedScript}
+            />
+            <footer className="workspace-shop-actions">
+              <span>Khách hàng gửi yêu cầu vào Shop {selectedShop.name}.</span>
+              <button
+                type="button"
+                className="settings-primary-button"
+                onClick={() => copyText(embedScript, "Đã sao chép mã nhúng.")}
+              >
+                {copied ? <Check size={15} /> : <Copy size={15} />}
+                Sao chép mã
+              </button>
+            </footer>
+          </section>
+        </>
+      )}
+    </div>
+  );
+}

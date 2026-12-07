@@ -49,7 +49,7 @@ export const ticketService = {
      * Endpoint: POST /api/v1/tickets
      * @param {Object} ticketData
      */
-    async createTicket(ticketData) {
+    async createTicket(ticketData, options = {}) {
         const validation = this.validateTicketForm(ticketData);
         if (!validation.isValid) {
             const firstError = Object.values(validation.errors)[0];
@@ -67,7 +67,11 @@ export const ticketService = {
             attachment_url: ticketData.attachment_url || undefined,
         };
 
-        const response = await api.post('/tickets', payload);
+        const response = options.siteKey
+            ? await api.post('/webform/submit', payload, {
+                headers: { 'X-Site-Key': options.siteKey },
+            })
+            : await api.post('/tickets', payload);
         return response.data || response;
     },
 

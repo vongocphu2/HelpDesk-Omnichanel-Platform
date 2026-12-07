@@ -9,6 +9,7 @@ import {
   Put,
   Req,
   UseGuards,
+  ValidationPipe,
 } from '@nestjs/common';
 import { IsNotEmpty, IsString, MaxLength } from 'class-validator';
 import { AuthGuard, type AuthenticatedRequest } from '../auth/auth.guard.js';
@@ -19,6 +20,7 @@ import { TenantAccess } from '../auth/tenant-access.decorator.js';
 import { TenantGuard, type TenantRequest } from '../auth/tenant.guard.js';
 import { SyncOrderDto } from './dto/sync-order.dto.js';
 import { UpsertChannelDto } from './dto/upsert-channel.dto.js';
+import { CreateTicketDto } from '../tickets/dto/create-ticket.dto.js';
 import { IntegrationsService } from './integrations.service.js';
 
 class LinkOrderDto {
@@ -39,6 +41,27 @@ export class IntegrationsController {
   @ApiHeader({ name: 'X-Site-Key', required: true })
   widgetBootstrap(@Req() req: TenantRequest) {
     return { tenant_id: req.tenantId };
+  }
+
+  @Post('widget/tickets')
+  @HttpCode(201)
+  @TenantAccess('site-key')
+  @UseGuards(TenantGuard)
+  @ApiHeader({ name: 'X-Site-Key', required: true, description: 'Site Key công khai của cửa hàng' })
+  @ApiOperation({ summary: 'Tạo ticket từ Web Widget theo X-Site-Key (Task 6.9)' })
+  @ApiResponse({ status: 201, description: 'Tạo ticket thành công.' })
+  @ApiResponse({ status: 401, description: 'Thiếu hoặc sai X-Site-Key.' })
+  async createWidgetTicket(
+    @Req() req: TenantRequest,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: CreateTicketDto,
+  ) {
+    const ticket = await this.integrations.createWidgetTicket(req.tenantId, dto);
+    return {
+      statusCode: 201,
+      message: 'Tạo vé yêu cầu hỗ trợ thành công!',
+      data: ticket,
+    };
   }
 
   @Put('tickets/:ticketId/order')
