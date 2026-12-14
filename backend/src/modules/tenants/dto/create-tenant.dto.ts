@@ -1,12 +1,14 @@
 import { Transform } from 'class-transformer';
 import {
   IsEmail,
+  IsIn,
   IsOptional,
   IsString,
   Matches,
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { BILLING_CYCLES, PLAN_TIERS } from '../../../common/plans/plan-entitlements.js';
 
 export class CreateTenantDto {
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
@@ -51,4 +53,12 @@ export class CreateTenantDto {
   @MinLength(8)
   @MaxLength(72)
   admin_password?: string;
+
+  @IsOptional()
+  @IsIn(PLAN_TIERS)
+  requested_plan_tier?: (typeof PLAN_TIERS)[number];
+
+  @IsOptional()
+  @IsIn(BILLING_CYCLES)
+  requested_billing_cycle?: (typeof BILLING_CYCLES)[number];
 }

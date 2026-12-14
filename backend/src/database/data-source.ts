@@ -24,6 +24,7 @@ import { AddTicketCsatRating1796700000000 } from './migrations/1796700000000-Add
 import { AddOmnichannelMessageSource1796800000000 } from './migrations/1796800000000-AddOmnichannelMessageSource.js';
 import { AddTicketCollaborators1797200000000 } from './migrations/1797200000000-AddTicketCollaborators.js';
 import { AddRagVectorChunksAndAudit1797300000000 } from './migrations/1797300000000-AddRagVectorChunksAndAudit.js';
+import { AddTenantPlanTiers1797400000000 } from './migrations/1797400000000-AddTenantPlanTiers.js';
 import { CreateInitialSchema1793000000000 } from './migrations/1793000000000-CreateInitialSchema.js';
 
 await ConfigModule.forRoot({
@@ -82,5 +83,6 @@ export default new DataSource({
       AddOmnichannelMessageSource1796800000000,
       AddTicketCollaborators1797200000000,
       AddRagVectorChunksAndAudit1797300000000,
+      AddTenantPlanTiers1797400000000,
     ],
 });

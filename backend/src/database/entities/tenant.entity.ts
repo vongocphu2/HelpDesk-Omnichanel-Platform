@@ -22,4 +22,19 @@ export class Tenant {
 
     @Column({ type: 'double precision', default: 0.65 })
     rag_similarity_threshold!: number;
+
+    @Column({ type: 'varchar', length: 20, default: 'free' })
+    plan_tier!: string;
+
+    @Column({ type: 'varchar', length: 20, default: 'monthly' })
+    plan_billing_cycle!: string;
+
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    requested_plan_tier!: string | null;
+
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    requested_billing_cycle!: string | null;
+
+    @Column({ type: 'timestamp', nullable: true })
+    upgrade_requested_at!: Date | null;
 }

@@ -35,8 +35,32 @@ import { RolesGuard } from '../auth/roles.guard.js';
 import { CreateTenantDto } from './dto/create-tenant.dto.js';
 import { UpdateTenantDto } from './dto/update-tenant.dto.js';
 import { TenantsService } from './tenants.service.js';
+import { BILLING_CYCLES, PLAN_TIERS } from '../../common/plans/plan-entitlements.js';
 
 const TENANT_STAFF_ROLES = ['admin', 'manager', 'agent'] as const;
+
+class RequestUpgradeDto {
+  @IsIn(['plus', 'pro'])
+  plan_tier!: 'plus' | 'pro';
+
+  @IsOptional()
+  @IsIn(BILLING_CYCLES)
+  billing_cycle?: (typeof BILLING_CYCLES)[number];
+}
+
+class UpdateTenantPlanDto {
+  @IsOptional()
+  @IsIn(['approve', 'reject'])
+  action?: 'approve' | 'reject';
+
+  @IsOptional()
+  @IsIn(PLAN_TIERS)
+  plan_tier?: (typeof PLAN_TIERS)[number];
+
+  @IsOptional()
+  @IsIn(BILLING_CYCLES)
+  billing_cycle?: (typeof BILLING_CYCLES)[number];
+}
 
 class CreateStaffDto {
   @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
@@ -186,6 +210,40 @@ export class TenantsController {
     return {
       statusCode: HttpStatus.OK,
       data: await this.tenants.deactivate(tenantId, req.user),
+    };
+  }
+
+  @Post(':tenantId/upgrade-request')
+  @Roles('admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Admin doanh nghiệp gửi yêu cầu nâng cấp gói lên Plus hoặc Pro' })
+  async requestUpgrade(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: RequestUpgradeDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return {
+      statusCode: HttpStatus.OK,
+      message: 'Đã gửi yêu cầu nâng cấp gói. Chủ nền tảng sẽ xác nhận và kích hoạt sớm nhất.',
+      data: await this.tenants.requestUpgrade(tenantId, req.user, dto),
+    };
+  }
+
+  @Patch(':tenantId/plan')
+  @Roles('platform_admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Chủ nền tảng xác nhận thanh toán & kích hoạt hoặc đổi gói Free/Plus/Pro' })
+  async updatePlan(
+    @Param('tenantId', ParseUUIDPipe) tenantId: string,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: UpdateTenantPlanDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return {
+      statusCode: HttpStatus.OK,
+      message: 'Cập nhật gói dịch vụ thành công.',
+      data: await this.tenants.updateTenantPlan(tenantId, req.user, dto),
     };
   }
 

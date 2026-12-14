@@ -16,6 +16,15 @@ import { Tenant } from '../../database/entities/tenant.entity.js';
 import { withTenant } from '../../database/with-tenant.js';
 import type { AuthUser } from '../auth/auth.service.js';
 import { TicketsGateway } from '../tickets/tickets.gateway.js';
+import {
+  buildTransferReference,
+  computePlanAmountVnd,
+  getPlanEntitlements,
+  normalizePlanTier,
+  type BillingCycle,
+  type PlanEntitlements,
+  type PlanTier,
+} from '../../common/plans/plan-entitlements.js';
 import type { CreateTenantDto } from './dto/create-tenant.dto.js';
 import type { UpdateTenantDto } from './dto/update-tenant.dto.js';
 
@@ -24,6 +33,12 @@ type TenantView = Pick<
   'tenant_id' | 'name' | 'slug' | 'site_key' | 'status'
 > & {
   api_key_configured: boolean;
+  plan_tier: PlanTier;
+  plan_billing_cycle: BillingCycle;
+  requested_plan_tier: PlanTier | null;
+  requested_billing_cycle: BillingCycle | null;
+  upgrade_requested_at: Date | null;
+  entitlements: PlanEntitlements;
 };
 
 function isUniqueViolation(error: unknown): boolean {
@@ -84,6 +99,11 @@ export class TenantsService {
         site_key: true,
         api_key_hash: true,
         status: true,
+        plan_tier: true,
+        plan_billing_cycle: true,
+        requested_plan_tier: true,
+        requested_billing_cycle: true,
+        upgrade_requested_at: true,
       },
       order: { name: 'ASC' },
     });
@@ -121,12 +141,21 @@ export class TenantsService {
     }
 
     const apiKey = this.generateApiKey();
+    const wantsUpgrade =
+      dto.requested_plan_tier === 'plus' || dto.requested_plan_tier === 'pro';
+    const requestedCycle: BillingCycle =
+      dto.requested_billing_cycle === 'yearly' ? 'yearly' : 'monthly';
     const tenant = this.tenants.create({
       name: dto.name,
       slug: dto.slug,
       site_key: this.generateSiteKey(),
       api_key_hash: this.hashApiKey(apiKey),
       status: 'active',
+      plan_tier: 'free',
+      plan_billing_cycle: 'monthly',
+      requested_plan_tier: wantsUpgrade ? dto.requested_plan_tier : null,
+      requested_billing_cycle: wantsUpgrade ? requestedCycle : null,
+      upgrade_requested_at: wantsUpgrade ? new Date() : null,
     });
 
     let savedTenant: Tenant;
@@ -227,6 +256,11 @@ export class TenantsService {
       slug: string;
       site_key: string;
       status: string;
+      plan_tier: PlanTier;
+      plan_billing_cycle: BillingCycle;
+      requested_plan_tier: PlanTier | null;
+      requested_billing_cycle: BillingCycle | null;
+      upgrade_requested_at: Date | null;
       api_key_configured: boolean;
       staff_count: number;
       channel_count: number;
@@ -247,6 +281,11 @@ export class TenantsService {
         slug: string;
         site_key: string;
         status: string;
+        plan_tier?: string;
+        plan_billing_cycle?: string;
+        requested_plan_tier?: string | null;
+        requested_billing_cycle?: string | null;
+        upgrade_requested_at?: Date | null;
         api_key_configured: boolean;
         staff_count: string;
         channel_count: string;
@@ -267,6 +306,11 @@ export class TenantsService {
           t.slug,
           t.site_key,
           t.status,
+          t.plan_tier,
+          t.plan_billing_cycle,
+          t.requested_plan_tier,
+          t.requested_billing_cycle,
+          t.upgrade_requested_at,
           (t.api_key_hash IS NOT NULL) AS api_key_configured,
           (
             SELECT COUNT(*)
@@ -299,7 +343,7 @@ export class TenantsService {
               AND (tk.priority = 'urgent' OR tk.is_urgent_bumped = true)
           ) AS urgent_count
         FROM public.tenants t
-        ORDER BY t.name ASC
+        ORDER BY (t.requested_plan_tier IS NOT NULL) DESC, t.name ASC
       `);
       }
 
@@ -309,6 +353,19 @@ export class TenantsService {
         slug: row.slug,
         site_key: row.site_key,
         status: row.status,
+        plan_tier: normalizePlanTier(row.plan_tier),
+        plan_billing_cycle:
+          row.plan_billing_cycle === 'yearly' ? 'yearly' : 'monthly',
+        requested_plan_tier: row.requested_plan_tier
+          ? normalizePlanTier(row.requested_plan_tier)
+          : null,
+        requested_billing_cycle:
+          row.requested_billing_cycle === 'yearly'
+            ? 'yearly'
+            : row.requested_billing_cycle === 'monthly'
+              ? 'monthly'
+              : null,
+        upgrade_requested_at: row.upgrade_requested_at ?? null,
         api_key_configured: Boolean(row.api_key_configured),
         staff_count: Number(row.staff_count ?? 0),
         channel_count: Number(row.channel_count ?? 0),
@@ -322,6 +379,7 @@ export class TenantsService {
       total_tenants: tenantStats.length,
       active_tenants: tenantStats.filter((t) => t.status === 'active').length,
       inactive_tenants: tenantStats.filter((t) => t.status !== 'active').length,
+      pending_upgrades: tenantStats.filter((t) => Boolean(t.requested_plan_tier)).length,
       total_staff: tenantStats.reduce((sum, t) => sum + t.staff_count, 0),
       total_tickets: tenantStats.reduce((sum, t) => sum + t.ticket_count, 0),
       unresolved_tickets: tenantStats.reduce(
@@ -384,6 +442,19 @@ export class TenantsService {
 
     if (await this.emailExistsAnywhere(dto.email)) {
       throw new ConflictException('Email này đã được sử dụng trong hệ thống');
+    }
+
+    const tenantRows: Array<{ plan_tier?: string | null }> = await this.dataSource
+      .query(`SELECT plan_tier FROM public.tenants WHERE tenant_id = $1 LIMIT 1`, [tenantId])
+      .catch(() => []);
+    const entitlements = getPlanEntitlements(tenantRows[0]?.plan_tier ?? 'pro');
+    if (entitlements.maxStaff !== null) {
+      const currentStaff = await this.listStaff(tenantId);
+      if (currentStaff.length >= entitlements.maxStaff) {
+        throw new ForbiddenException(
+          `Gói ${entitlements.label} giới hạn tối đa ${entitlements.maxStaff} tài khoản nhân sự. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp để thêm nhân viên.`,
+        );
+      }
     }
 
     const passwordHash = await hash(dto.password, 10);
@@ -551,6 +622,89 @@ export class TenantsService {
     return this.toView(saved);
   }
 
+  async requestUpgrade(
+    tenantId: string,
+    user: AuthUser,
+    dto: { plan_tier: 'plus' | 'pro'; billing_cycle?: BillingCycle },
+  ) {
+    const tenant = await this.findTenant(tenantId, user);
+    const currentTier = normalizePlanTier(tenant.plan_tier);
+    const targetTier = dto.plan_tier;
+    const rank: Record<PlanTier, number> = { free: 0, plus: 1, pro: 2 };
+    if (rank[targetTier] <= rank[currentTier]) {
+      throw new BadRequestException(
+        `Doanh nghiệp hiện đã ở gói ${getPlanEntitlements(currentTier).label}, chỉ có thể gửi yêu cầu nâng lên gói cao hơn.`,
+      );
+    }
+
+    const cycle: BillingCycle = dto.billing_cycle === 'yearly' ? 'yearly' : 'monthly';
+    tenant.requested_plan_tier = targetTier;
+    tenant.requested_billing_cycle = cycle;
+    tenant.upgrade_requested_at = new Date();
+    const saved = await this.tenants.save(tenant);
+
+    return {
+      tenant: this.toView(saved),
+      transfer_info: {
+        reference_code: buildTransferReference(saved.slug, targetTier),
+        amount_vnd: computePlanAmountVnd(targetTier, cycle),
+        billing_cycle: cycle,
+        plan_tier: targetTier,
+      },
+    };
+  }
+
+  // .shortcut: Platform Admin activates plans manually after transfer verification; future PayOS/SePay/VNPay webhook calls this exact method.
+  async updateTenantPlan(
+    tenantId: string,
+    user: AuthUser,
+    dto: {
+      action?: 'approve' | 'reject';
+      plan_tier?: PlanTier;
+      billing_cycle?: BillingCycle;
+    },
+  ): Promise<TenantView> {
+    if (user.role !== 'platform_admin') {
+      throw new ForbiddenException('Chỉ Chủ nền tảng mới có quyền kích hoạt hoặc thay đổi gói dịch vụ.');
+    }
+
+    const tenant = await this.findTenant(tenantId, user);
+    if (dto.action === 'reject') {
+      tenant.requested_plan_tier = null;
+      tenant.requested_billing_cycle = null;
+      tenant.upgrade_requested_at = null;
+    } else if (dto.action === 'approve') {
+      const targetTier = dto.plan_tier
+        ? normalizePlanTier(dto.plan_tier)
+        : tenant.requested_plan_tier
+          ? normalizePlanTier(tenant.requested_plan_tier)
+          : null;
+      if (!targetTier) {
+        throw new BadRequestException('Doanh nghiệp này chưa có yêu cầu nâng gói đang chờ duyệt.');
+      }
+      tenant.plan_tier = targetTier;
+      tenant.plan_billing_cycle =
+        dto.billing_cycle ??
+        (tenant.requested_billing_cycle === 'yearly' ? 'yearly' : 'monthly');
+      tenant.requested_plan_tier = null;
+      tenant.requested_billing_cycle = null;
+      tenant.upgrade_requested_at = null;
+    } else if (dto.plan_tier) {
+      tenant.plan_tier = normalizePlanTier(dto.plan_tier);
+      if (dto.billing_cycle) {
+        tenant.plan_billing_cycle = dto.billing_cycle;
+      }
+      tenant.requested_plan_tier = null;
+      tenant.requested_billing_cycle = null;
+      tenant.upgrade_requested_at = null;
+    } else {
+      throw new BadRequestException('Cần truyền action (approve/reject) hoặc plan_tier (free/plus/pro).');
+    }
+
+    const saved = await this.tenants.save(tenant);
+    return this.toView(saved);
+  }
+
   async rotateSiteKey(
     tenantId: string,
     user: AuthUser,
@@ -589,6 +743,11 @@ export class TenantsService {
         site_key: true,
         api_key_hash: true,
         status: true,
+        plan_tier: true,
+        plan_billing_cycle: true,
+        requested_plan_tier: true,
+        requested_billing_cycle: true,
+        upgrade_requested_at: true,
       },
     });
 
@@ -597,6 +756,7 @@ export class TenantsService {
   }
 
   private toView(tenant: Tenant): TenantView {
+    const planTier = normalizePlanTier(tenant.plan_tier);
     return {
       tenant_id: tenant.tenant_id,
       name: tenant.name,
@@ -604,6 +764,20 @@ export class TenantsService {
       site_key: tenant.site_key,
       status: tenant.status,
       api_key_configured: Boolean(tenant.api_key_hash),
+      plan_tier: planTier,
+      plan_billing_cycle:
+        tenant.plan_billing_cycle === 'yearly' ? 'yearly' : 'monthly',
+      requested_plan_tier: tenant.requested_plan_tier
+        ? normalizePlanTier(tenant.requested_plan_tier)
+        : null,
+      requested_billing_cycle:
+        tenant.requested_billing_cycle === 'yearly'
+          ? 'yearly'
+          : tenant.requested_billing_cycle === 'monthly'
+            ? 'monthly'
+            : null,
+      upgrade_requested_at: tenant.upgrade_requested_at ?? null,
+      entitlements: getPlanEntitlements(planTier),
     };
   }
 
