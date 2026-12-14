@@ -13,6 +13,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { Channel } from '../../database/entities/index.js';
 import { withTenant } from '../../database/with-tenant.js';
+import { decryptChannelConfigSecrets } from '../../common/crypto/channel-secrets.util.js';
 import { TelegramService } from './telegram.service.js';
 import { assertValidTelegramUpdate } from './telegram-update.validator.js';
 
@@ -22,6 +23,10 @@ export interface TelegramChannelConfig {
   bot_token?: string;
   telegram_webhook_secret?: string;
   webhook_secret?: string;
+  telegram_welcome_message?: string;
+  telegram_shop_url?: string;
+  telegram_menu_buttons?: Array<{ label: string; prompt: string }>;
+  [key: string]: unknown;
 }
 
 export function parseChannelJsonConfig(
@@ -31,7 +36,7 @@ export function parseChannelJsonConfig(
   try {
     const parsed = JSON.parse(raw) as unknown;
     return typeof parsed === 'object' && parsed !== null
-      ? (parsed as TelegramChannelConfig)
+      ? (decryptChannelConfigSecrets(parsed as Record<string, unknown>) as TelegramChannelConfig)
       : {};
   } catch {
     return {};
@@ -133,10 +138,23 @@ export class TelegramWebhookController {
       cfg.bot_token?.trim() ||
       this.configService.get<string>('TELEGRAM_BOT_TOKEN')?.trim();
 
+    const safeMenuConfig: Record<string, unknown> = {
+      ...(cfg.telegram_welcome_message
+        ? { telegram_welcome_message: cfg.telegram_welcome_message }
+        : {}),
+      ...(cfg.telegram_shop_url ? { telegram_shop_url: cfg.telegram_shop_url } : {}),
+      ...(Array.isArray(cfg.telegram_menu_buttons)
+        ? { telegram_menu_buttons: cfg.telegram_menu_buttons }
+        : {}),
+    };
+
     await this.telegramService.handleUpdate(update, {
       botToken,
       tenantId: matchedTenantId,
       channelId: matchedChannel.channel_id,
+      ...(Object.keys(safeMenuConfig).length > 0
+        ? { channelConfig: safeMenuConfig }
+        : {}),
     });
 
     return { ok: true, channelId: matchedChannel.channel_id, tenantId: matchedTenantId };

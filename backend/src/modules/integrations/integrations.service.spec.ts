@@ -187,11 +187,12 @@ describe('IntegrationsService', () => {
     });
 
     const updateArgs = query.mock.calls[2][1];
-    expect(JSON.parse(updateArgs[2])).toMatchObject({
-      telegram_bot_token: 'kept-secret-token',
+    const savedCfg = JSON.parse(updateArgs[2]);
+    expect(savedCfg).toMatchObject({
       bot_username: '@new_bot',
       is_active: true,
     });
+    expect(String(savedCfg.telegram_bot_token)).toMatch(/^enc:v1:/);
     expect(updated.address).toBe('@new_bot');
     expect(updated.config.has_bot_token).toBe(true);
   });
@@ -259,9 +260,76 @@ describe('IntegrationsService', () => {
       ticket_id: 'ticket-uuid-1',
       ticket_code: 'TK-9001',
       customer_id: 'customer-uuid-1',
+      visitor_token: expect.any(String),
       status: 'new',
       created_at: createdAt,
+      merged: false,
+      ai_auto_reply_paused: false,
     });
     expect(events).toEqual(['set-tenant', 'create-ticket', 'commit', 'publish']);
+  });
+
+  it('merges a widget message into an existing open cross-channel ticket for the same customer email', async () => {
+    const events: string[] = [];
+    const manager = {
+      query: vi.fn(async (sql: string) => {
+        if (sql.includes('set_config')) events.push('set-tenant');
+        return [];
+      }),
+    };
+    const dataSource = {
+      transaction: vi.fn(async (cb: (m: typeof manager) => Promise<unknown>) => {
+        const res = await cb(manager);
+        events.push('commit');
+        return res;
+      }),
+    };
+    const createdAt = new Date('2026-12-06T09:00:00Z');
+    const existingTicket = {
+      ticket_id: 'ticket-email-1',
+      ticket_code: 'TK-8888',
+      customer_id: 'customer-uuid-1',
+      status: 'open',
+      created_at: createdAt,
+    };
+    const appendedMsg = {
+      message_id: 'msg-web-2',
+      sender_type: 'customer',
+      content: 'Mình vừa nhắn thêm qua Web',
+      source_channel: 'web',
+    };
+    const ticketsService = {
+      appendActiveMessageByIdentity: vi.fn(async () => {
+        events.push('merge-active-ticket');
+        return { ticket: existingTicket, message: appendedMsg };
+      }),
+      createFromWebForm: vi.fn(),
+      publishCustomerReply: vi.fn(() => {
+        events.push('publish-reply');
+      }),
+      publishCreatedTicket: vi.fn(),
+    };
+
+    const service = new IntegrationsService(dataSource as never, ticketsService as never);
+    const result = await service.createWidgetTicket('tenant-a-id', {
+      customer_name: 'Nguyen Van A',
+      customer_email: 'a@example.com',
+      subject: 'Hoi tiep tren Web',
+      description: 'Mình vừa nhắn thêm qua Web',
+    } as never);
+
+    expect(result).toEqual({
+      ticket_id: 'ticket-email-1',
+      ticket_code: 'TK-8888',
+      customer_id: 'customer-uuid-1',
+      visitor_token: expect.any(String),
+      status: 'open',
+      created_at: createdAt,
+      merged: true,
+      ai_auto_reply_paused: false,
+    });
+    expect(ticketsService.createFromWebForm).not.toHaveBeenCalled();
+    expect(ticketsService.publishCreatedTicket).not.toHaveBeenCalled();
+    expect(events).toEqual(['set-tenant', 'merge-active-ticket', 'commit', 'publish-reply']);
   });
 });

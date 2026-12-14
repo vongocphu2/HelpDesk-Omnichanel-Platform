@@ -7,4 +7,5 @@ export interface NormalizedEmail {
   receivedAt: Date | null;
   imapUid: number;
   channel: 'EMAIL';
+  attachmentUrl?: string | null;
 }

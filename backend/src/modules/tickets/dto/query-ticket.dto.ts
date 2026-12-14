@@ -57,4 +57,9 @@ export class QueryTicketDto {
     @IsOptional()
     @IsString()
     unassigned?: string;
+
+    @ApiPropertyOptional({ description: 'Thứ tự sắp xếp (latest | urgent_first)', example: 'latest' })
+    @IsOptional()
+    @IsString()
+    sort?: string;
 }

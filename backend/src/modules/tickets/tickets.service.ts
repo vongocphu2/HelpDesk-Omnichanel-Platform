@@ -1,5 +1,5 @@
 
-import { Injectable, NotFoundException, ConflictException, BadRequestException, Logger, Optional } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { getQueueToken } from '@nestjs/bullmq';
@@ -16,6 +16,7 @@ import {
   Channel,
   TicketMessage,
   TicketStatusHistory,
+  TicketCollaborator,
 } from '../../database/entities/index.js';
 
 import { CreateTicketDto } from './dto/create-ticket.dto.js';
@@ -25,6 +26,19 @@ import { UpdateTicketDto } from './dto/update-ticket.dto.js';
 import { RoundRobinAssignmentService } from './round-robin-assignment.service.js';
 import { TicketsGateway } from './tickets.gateway.js';
 import { resolveVerifiedShopOrder } from './shop-order-lookup.js';
+
+function normalizePhoneNumber(raw?: string | null): string | null {
+  if (!raw) return null;
+  const digits = raw.replace(/[^\d+]/g, '');
+  if (!digits) return null;
+  if (digits.startsWith('+84') && digits.length >= 11) {
+    return `0${digits.slice(3)}`;
+  }
+  if (digits.startsWith('84') && digits.length >= 10 && digits.length <= 12) {
+    return `0${digits.slice(2)}`;
+  }
+  return digits;
+}
 
 @Injectable()
 export class TicketsService {
@@ -57,7 +71,7 @@ export class TicketsService {
   /**
    * Đưa ticket vào hàng đợi AI Copilot CHỈ SAU KHI transaction lưu dữ liệu đã commit.
    */
-  private async enqueueAiTriage(ticket: Ticket): Promise<void> {
+  async enqueueAiTriage(ticket: Pick<Ticket, 'tenant_id' | 'ticket_id' | 'ticket_code' | 'status' | 'ai_status' | 'ai_input_message_id'>): Promise<void> {
     if (
       !this.moduleRef ||
       !ticket.tenant_id ||
@@ -157,18 +171,21 @@ export class TicketsService {
   }
 
   /**
-   * Tìm hoặc tạo kênh tiếp nhận.
+   * Tìm hoặc tạo kênh tiếp nhận (luôn lọc đúng tenant_id nếu có ngữ cảnh Shop).
    */
   private async getOrCreateChannel(
     channelType: string,
     manager?: EntityManager,
+    tenantId?: string | null,
   ): Promise<Channel> {
     const channelRepo = manager
       ? manager.getRepository(Channel)
       : this.channelRepo;
 
     let channel = await channelRepo.findOne({
-      where: { channel_type: channelType },
+      where: tenantId
+        ? { channel_type: channelType, tenant_id: tenantId }
+        : { channel_type: channelType },
     });
 
     if (!channel) {
@@ -179,6 +196,7 @@ export class TicketsService {
       };
 
       channel = channelRepo.create({
+        ...(tenantId ? { tenant_id: tenantId } : {}),
         channel_name:
           channelNameMap[channelType] ||
           channelType.toUpperCase(),
@@ -234,6 +252,17 @@ export class TicketsService {
       `Tiếp nhận yêu cầu từ: ${dto.customer_email} - Tiêu đề: ${dto.subject}`,
     );
 
+    // Lấy tenant_id hiện tại từ transaction context (defense-in-depth kể cả khi DB kết nối bằng superuser)
+    let currentTenantId: string | null = null;
+    try {
+      const tenantRows: Array<{ tenant_id: string | null }> = await manager.query(
+        `SELECT NULLIF(current_setting('app.current_tenant_id', true), '') AS tenant_id`,
+      );
+      currentTenantId = tenantRows[0]?.tenant_id ?? null;
+    } catch {
+      currentTenantId = null;
+    }
+
     // 1. Xác định khách hàng theo kênh.
     let customer: User;
 
@@ -245,7 +274,9 @@ export class TicketsService {
       }
 
       const telegramCustomer = await userRepo.findOne({
-        where: { user_id: telegramCustomerId },
+        where: currentTenantId
+          ? { user_id: telegramCustomerId, tenant_id: currentTenantId }
+          : { user_id: telegramCustomerId },
       });
 
       if (
@@ -261,9 +292,20 @@ export class TicketsService {
       // Không tìm bằng email, không ghi đè hồ sơ tài khoản.
       customer = telegramCustomer;
     } else {
-      const existingCustomer = await userRepo.findOne({
-        where: { email: dto.customer_email },
-      });
+      const normalizedEmail = dto.customer_email.trim().toLowerCase();
+      const normalizedPhone = normalizePhoneNumber(dto.customer_phone);
+      const customerQuery = userRepo
+        .createQueryBuilder('u')
+        .where(
+          normalizedPhone
+            ? '(LOWER(u.email) = :email OR u.phone = :phone)'
+            : 'LOWER(u.email) = :email',
+          { email: normalizedEmail, ...(normalizedPhone ? { phone: normalizedPhone } : {}) },
+        );
+      if (currentTenantId) {
+        customerQuery.andWhere('u.tenant_id = :tenantId', { tenantId: currentTenantId });
+      }
+      const existingCustomer = await customerQuery.getOne();
 
       if (!existingCustomer) {
         const customerRole = await this.getOrCreateRole(
@@ -272,9 +314,10 @@ export class TicketsService {
         );
 
         customer = userRepo.create({
+          ...(currentTenantId ? { tenant_id: currentTenantId } : {}),
           full_name: dto.customer_name,
-          email: dto.customer_email,
-          phone: dto.customer_phone || null,
+          email: normalizedEmail,
+          phone: normalizedPhone,
           role_id: customerRole.role_id,
           status: 'active',
         });
@@ -282,10 +325,20 @@ export class TicketsService {
         customer = await userRepo.save(customer);
       } else {
         customer = existingCustomer;
-
+        let changed = false;
+        if (!customer.email && normalizedEmail) {
+          customer.email = normalizedEmail;
+          changed = true;
+        }
+        if (!customer.phone && normalizedPhone) {
+          customer.phone = normalizedPhone;
+          changed = true;
+        }
         if (!customer.external_customer_id && dto.customer_name && customer.full_name !== dto.customer_name) {
           customer.full_name = dto.customer_name;
-          if (dto.customer_phone) customer.phone = dto.customer_phone;
+          changed = true;
+        }
+        if (changed) {
           await userRepo.save(customer);
         }
       }
@@ -297,7 +350,9 @@ export class TicketsService {
     let channel: Channel;
     if (channelId) {
       const targetChannel = await manager.getRepository(Channel).findOne({
-        where: { channel_id: channelId },
+        where: currentTenantId
+          ? { channel_id: channelId, tenant_id: currentTenantId }
+          : { channel_id: channelId },
       });
       if (!targetChannel) {
         throw new NotFoundException(`Không tìm thấy kênh tiếp nhận: ${channelId}`);
@@ -321,6 +376,7 @@ export class TicketsService {
       channel = await this.getOrCreateChannel(
         channelType,
         manager,
+        currentTenantId,
       );
     }
 
@@ -336,6 +392,7 @@ export class TicketsService {
 
     // 4. Tạo Ticket
     const ticket = ticketRepo.create({
+      ...(currentTenantId ? { tenant_id: currentTenantId } : {}),
       ticket_code: ticketCode,
       customer_id: customer.user_id,
       channel_id: channel.channel_id,
@@ -344,18 +401,21 @@ export class TicketsService {
       priority: dto.priority || 'medium',
       is_urgent_bumped: false,
       order_metadata: verifiedOrder,
+      last_active_channel: channelType,
     });
 
     const savedTicket = await ticketRepo.save(ticket);
 
     // 5. Lưu tin nhắn đầu tiên
     const initialMessage = messageRepo.create({
+      ...(currentTenantId ? { tenant_id: currentTenantId } : {}),
       ticket_id: savedTicket.ticket_id,
       sender_id: customer.user_id,
       sender_type: 'customer',
       content: dto.description,
       attachments: dto.attachment_url || null,
       is_ai_draft: false,
+      source_channel: channelType,
     });
 
     const savedMessage = await messageRepo.save(initialMessage);
@@ -366,6 +426,7 @@ export class TicketsService {
 
     // 6. Lưu lịch sử trạng thái
     const statusHistory = statusHistoryRepo.create({
+      ...(currentTenantId ? { tenant_id: currentTenantId } : {}),
       ticket_id: savedTicket.ticket_id,
       old_status: null,
       new_status: 'new',
@@ -396,7 +457,46 @@ export class TicketsService {
     return ticket;
   }
 
+  private getTicketParticipantIds(
+    ticket: Pick<Ticket, 'assigned_agent_id' | 'collaborators'>,
+    extraUserIds: Array<string | null | undefined> = [],
+  ): string[] {
+    const ids = new Set<string>();
+    if (ticket.assigned_agent_id) ids.add(ticket.assigned_agent_id);
+    for (const collab of ticket.collaborators ?? []) {
+      if (collab?.user_id) ids.add(collab.user_id);
+    }
+    for (const extra of extraUserIds) {
+      if (extra) ids.add(extra);
+    }
+    return Array.from(ids);
+  }
+
+  private assertActorCanAccessTicket(
+    ticket: Pick<Ticket, 'assigned_agent_id' | 'collaborators'>,
+    actor?: { userId?: string | null; role?: string | null },
+  ): void {
+    if (!actor?.role || actor.role.toLowerCase() !== 'agent') {
+      return;
+    }
+    if (!actor.userId) {
+      throw new ForbiddenException(
+        'Bạn chỉ có quyền xem và hỗ trợ các yêu cầu được phân công hoặc đồng hỗ trợ.',
+      );
+    }
+    const isPrimary = ticket.assigned_agent_id === actor.userId;
+    const isCollaborator = (ticket.collaborators ?? []).some(
+      (c) => c.user_id === actor.userId,
+    );
+    if (!isPrimary && !isCollaborator) {
+      throw new ForbiddenException(
+        'Bạn chỉ có quyền xem và hỗ trợ các yêu cầu được phân công hoặc đồng hỗ trợ.',
+      );
+    }
+  }
+
   publishCreatedTicket(ticket: Ticket): void {
+    const participantIds = this.getTicketParticipantIds(ticket);
     this.publishTicketUpdated(ticket);
     for (const message of ticket.messages ?? []) {
       this.gateway.emitNewMessage({
@@ -406,8 +506,10 @@ export class TicketsService {
         ticket_code: ticket.ticket_code,
         sender_type: message.sender_type,
         content: message.content,
+        ...(message.attachments ? { attachments: message.attachments } : {}),
         created_at: message.created_at,
         is_ai_draft: message.is_ai_draft,
+        ...(participantIds.length > 0 ? { participant_user_ids: participantIds } : {}),
       });
     }
     void this.enqueueAiTriage(ticket);
@@ -424,6 +526,7 @@ export class TicketsService {
     content: string,
     manager: EntityManager,
     channelId?: string,
+    attachmentUrl?: string | null,
   ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
     const ticketRepo = manager.getRepository(Ticket);
     const ticket = await ticketRepo.findOne({
@@ -431,12 +534,6 @@ export class TicketsService {
       lock: { mode: 'pessimistic_write' },
     });
     if (!ticket?.customer_id) return null;
-    if (channelId && ticket.channel_id !== channelId) {
-      this.logger.warn(
-        `Email trả lời [${ticketCode}] thuộc channel ${ticket.channel_id}, không khớp channel nhận ${channelId} — bỏ qua nối hội thoại`,
-      );
-      return null;
-    }
 
     const customer = await manager
       .getRepository(User)
@@ -452,17 +549,20 @@ export class TicketsService {
     const messageRepo = manager.getRepository(TicketMessage);
     const message = await messageRepo.save(
       messageRepo.create({
+        ...(ticket.tenant_id ? { tenant_id: ticket.tenant_id } : {}),
         ticket_id: ticket.ticket_id,
         sender_id: customer.user_id,
         sender_type: 'customer',
         content,
-        attachments: null,
+        attachments: attachmentUrl ?? null,
         is_ai_draft: false,
+        source_channel: 'email',
       }),
     );
 
     // Khách phản hồi lại thì mở lại ticket đang chờ/đã giải quyết/đã đóng
-    // và đặt lại hàng đợi AI Triage nếu vé chưa từng được nâng khẩn cấp.
+    // và cập nhật kênh hoạt động gần nhất = email.
+    ticket.last_active_channel = 'email';
     const shouldReopen = ['pending', 'resolved', 'closed'].includes(ticket.status);
     const oldStatus = ticket.status;
     if (shouldReopen) {
@@ -478,9 +578,7 @@ export class TicketsService {
       ticket.ai_attempts = 0;
       ticket.ai_next_attempt_at = null;
     }
-    if (shouldReopen || !ticket.is_urgent_bumped) {
-      await ticketRepo.save(ticket);
-    }
+    await ticketRepo.save(ticket);
     if (shouldReopen) {
       await manager.getRepository(TicketStatusHistory).save(
         manager.getRepository(TicketStatusHistory).create({
@@ -497,66 +595,179 @@ export class TicketsService {
   }
 
   /**
-   * Nối tin nhắn tiếp theo của khách hàng trên Telegram vào ticket Telegram đang trao đổi.
-   * Chỉ gộp khi:
-   *  - Khách ghi rõ mã [TK-xxxx] trong tin nhắn, HOẶC
-   *  - Khách có ticket Telegram đang mở ('open'/'pending') hoạt động trong vòng 2 giờ gần đây.
-   * Các vé 'new' cũ từ nhiều ngày trước sẽ KHÔNG bị gộp nhầm để khách nhận được mã Ticket mới,
-   * tin xác nhận ngay trên Telegram và luồng AI Auto-Pilot hoạt động chuẩn xác.
+   * Tìm và nối tin nhắn mới của cùng 1 khách hàng vào phiên trò chuyện (Ticket) đang mở
+   * xuyên suốt cả 3 kênh (Web / Email / Telegram).
+   * Chỉ khi ticket đã đóng ('resolved' | 'closed') thì mới tạo phiên mới.
    */
-  async appendCustomerTelegramReply(
+  async appendToActiveCustomerTicket(
     customerId: string,
     content: string,
+    sourceChannel: 'web' | 'email' | 'telegram',
     manager: EntityManager,
-    channelId?: string,
+    attachmentUrl?: string | null,
   ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
     const ticketRepo = manager.getRepository(Ticket);
-    const codeMatch = /\[\s*(TK-\d{4,})\s*\]|\b(TK-\d{4,})\b/i.exec(content);
-    const explicitCode = (codeMatch?.[1] || codeMatch?.[2] || '').toUpperCase();
-
-    let activeTicket: Ticket | null = null;
-    if (explicitCode) {
-      const qb = ticketRepo
-        .createQueryBuilder('ticket')
-        .innerJoin('ticket.channel', 'channel')
-        .setLock('pessimistic_write')
-        .where('ticket.customer_id = :customerId', { customerId })
-        .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
-        .andWhere('ticket.ticket_code = :code', { code: explicitCode });
-      if (channelId) {
-        qb.andWhere('ticket.channel_id = :channelId', { channelId });
-      }
-      activeTicket = await qb.getOne();
-    } else {
-      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-      const qb = ticketRepo
-        .createQueryBuilder('ticket')
-        .innerJoin('ticket.channel', 'channel')
-        .setLock('pessimistic_write')
-        .where('ticket.customer_id = :customerId', { customerId })
-        .andWhere('channel.channel_type = :ch', { ch: 'telegram' })
-        .andWhere('ticket.status IN (:...ongoingStatuses)', {
-          ongoingStatuses: ['open', 'pending'],
-        })
-        .andWhere('ticket.created_at >= :since', { since: twoHoursAgo })
-        .orderBy('ticket.created_at', 'DESC');
-      if (channelId) {
-        qb.andWhere('ticket.channel_id = :channelId', { channelId });
-      }
-      activeTicket = await qb.getOne();
-    }
+    const activeTicket = await ticketRepo
+      .createQueryBuilder('ticket')
+      .setLock('pessimistic_write')
+      .where('ticket.customer_id = :customerId', { customerId })
+      .andWhere('ticket.status IN (:...ongoingStatuses)', {
+        ongoingStatuses: ['new', 'open', 'pending'],
+      })
+      .orderBy('ticket.created_at', 'DESC')
+      .getOne();
 
     if (!activeTicket) return null;
 
     const messageRepo = manager.getRepository(TicketMessage);
     const message = await messageRepo.save(
       messageRepo.create({
+        ...(activeTicket.tenant_id ? { tenant_id: activeTicket.tenant_id } : {}),
         ticket_id: activeTicket.ticket_id,
         sender_id: customerId,
         sender_type: 'customer',
         content,
-        attachments: null,
+        attachments: attachmentUrl ?? null,
         is_ai_draft: false,
+        source_channel: sourceChannel,
+      }),
+    );
+
+    const oldStatus = activeTicket.status;
+    const shouldReopen = activeTicket.status === 'pending';
+    if (shouldReopen) {
+      activeTicket.status = 'open';
+      activeTicket.closed_at = null;
+    }
+    activeTicket.last_active_channel = sourceChannel;
+
+    const shouldRetriage = !activeTicket.ai_auto_reply_paused;
+    if (shouldRetriage) {
+      activeTicket.auto_pilot_action = null;
+      activeTicket.ai_input_message_id = message.message_id;
+      activeTicket.is_auto_resolved = false;
+      activeTicket.ai_draft_reply = null;
+      activeTicket.ai_status = 'pending';
+      activeTicket.ai_attempts = 0;
+      activeTicket.ai_next_attempt_at = null;
+    }
+
+    await ticketRepo.save(activeTicket);
+
+    if (shouldReopen) {
+      await manager.getRepository(TicketStatusHistory).save(
+        manager.getRepository(TicketStatusHistory).create({
+          ...(activeTicket.tenant_id ? { tenant_id: activeTicket.tenant_id } : {}),
+          ticket_id: activeTicket.ticket_id,
+          old_status: oldStatus,
+          new_status: 'open',
+          changed_by: customerId,
+        }),
+      );
+    }
+
+    this.logger.log(
+      `[OMNICHANNEL MERGE] Nối tin nhắn từ kênh [${sourceChannel}] của customer=${customerId} vào Ticket ${activeTicket.ticket_code}`,
+    );
+    return {
+      ticket: await this.findById(activeTicket.ticket_id, manager),
+      message,
+    };
+  }
+
+  /**
+   * Tìm khách theo email (hoặc SĐT) trong tenant hiện tại rồi nối vào ticket đang mở (nếu có).
+   */
+  async appendActiveMessageByIdentity(
+    identity: { email?: string | null; phone?: string | null },
+    content: string,
+    sourceChannel: 'web' | 'email' | 'telegram',
+    manager: EntityManager,
+    attachmentUrl?: string | null,
+  ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
+    const email = identity.email?.trim().toLowerCase() || null;
+    const phone = normalizePhoneNumber(identity.phone);
+    if (!email && !phone) return null;
+
+    let currentTenantId: string | null = null;
+    try {
+      const rows: Array<{ tenant_id: string | null }> = await manager.query(
+        `SELECT NULLIF(current_setting('app.current_tenant_id', true), '') AS tenant_id`,
+      );
+      currentTenantId = rows[0]?.tenant_id ?? null;
+    } catch {
+      currentTenantId = null;
+    }
+
+    const qb = manager.getRepository(User).createQueryBuilder('u');
+    if (email && phone) {
+      qb.where('(LOWER(u.email) = :email OR u.phone = :phone)', { email, phone });
+    } else if (email) {
+      qb.where('LOWER(u.email) = :email', { email });
+    } else {
+      qb.where('u.phone = :phone', { phone });
+    }
+    if (currentTenantId) {
+      qb.andWhere('u.tenant_id = :tenantId', { tenantId: currentTenantId });
+    }
+
+    const customer = await qb.getOne();
+    if (!customer) return null;
+
+    return this.appendToActiveCustomerTicket(
+      customer.user_id,
+      content,
+      sourceChannel,
+      manager,
+      attachmentUrl,
+    );
+  }
+
+  /**
+   * Nối tin nhắn tiếp theo của khách hàng trên Telegram vào phiên đang mở (xuyên suốt Web/Email/Telegram).
+   * Chỉ khi ticket đã đóng ('resolved' | 'closed') thì tin nhắn mới (không ghi mã [TK-xxxx]) mới tạo phiên mới.
+   */
+  async appendCustomerTelegramReply(
+    customerId: string,
+    content: string,
+    manager: EntityManager,
+    _channelId?: string,
+    attachmentUrl?: string | null,
+  ): Promise<{ ticket: Ticket; message: TicketMessage } | null> {
+    const ticketRepo = manager.getRepository(Ticket);
+    const codeMatch = /\[\s*(TK-\d{4,})\s*\]|\b(TK-\d{4,})\b/i.exec(content);
+    const explicitCode = (codeMatch?.[1] || codeMatch?.[2] || '').toUpperCase();
+
+    if (!explicitCode) {
+      return this.appendToActiveCustomerTicket(
+        customerId,
+        content,
+        'telegram',
+        manager,
+        attachmentUrl,
+      );
+    }
+
+    const activeTicket = await ticketRepo
+      .createQueryBuilder('ticket')
+      .setLock('pessimistic_write')
+      .where('ticket.customer_id = :customerId', { customerId })
+      .andWhere('ticket.ticket_code = :code', { code: explicitCode })
+      .getOne();
+
+    if (!activeTicket) return null;
+
+    const messageRepo = manager.getRepository(TicketMessage);
+    const message = await messageRepo.save(
+      messageRepo.create({
+        ...(activeTicket.tenant_id ? { tenant_id: activeTicket.tenant_id } : {}),
+        ticket_id: activeTicket.ticket_id,
+        sender_id: customerId,
+        sender_type: 'customer',
+        content,
+        attachments: attachmentUrl ?? null,
+        is_ai_draft: false,
+        source_channel: 'telegram',
       }),
     );
 
@@ -568,7 +779,9 @@ export class TicketsService {
       activeTicket.status = 'open';
       activeTicket.closed_at = null;
     }
-    if (!activeTicket.is_urgent_bumped) {
+    activeTicket.last_active_channel = 'telegram';
+    const shouldRetriage = !activeTicket.ai_auto_reply_paused;
+    if (shouldRetriage) {
       activeTicket.auto_pilot_action = null;
       activeTicket.ai_input_message_id = message.message_id;
       activeTicket.is_auto_resolved = false;
@@ -577,12 +790,11 @@ export class TicketsService {
       activeTicket.ai_attempts = 0;
       activeTicket.ai_next_attempt_at = null;
     }
-    if (shouldReopen || !activeTicket.is_urgent_bumped) {
-      await ticketRepo.save(activeTicket);
-    }
+    await ticketRepo.save(activeTicket);
     if (shouldReopen) {
       await manager.getRepository(TicketStatusHistory).save(
         manager.getRepository(TicketStatusHistory).create({
+          ...(activeTicket.tenant_id ? { tenant_id: activeTicket.tenant_id } : {}),
           ticket_id: activeTicket.ticket_id,
           old_status: oldStatus,
           new_status: 'open',
@@ -602,6 +814,7 @@ export class TicketsService {
 
   /** Phát realtime sau khi transaction nối email trả lời đã commit. */
   publishCustomerReply(ticket: Ticket, message: TicketMessage): void {
+    const participantIds = this.getTicketParticipantIds(ticket);
     this.publishTicketUpdated(ticket);
     this.gateway.emitNewMessage({
       ...(ticket.tenant_id ? { tenant_id: ticket.tenant_id } : {}),
@@ -610,13 +823,27 @@ export class TicketsService {
       ticket_code: ticket.ticket_code,
       sender_type: message.sender_type,
       content: message.content,
+      ...(message.attachments ? { attachments: message.attachments } : {}),
       created_at: message.created_at,
       is_ai_draft: message.is_ai_draft,
+      source_channel:
+        message.source_channel ??
+        ticket.last_active_channel ??
+        ticket.channel?.channel_type ??
+        null,
+      ...(participantIds.length > 0 ? { participant_user_ids: participantIds } : {}),
     });
     void this.enqueueAiTriage(ticket);
   }
 
-  private publishTicketUpdated(ticket: Ticket): void {
+  publishTicketUpdated(
+    ticket: Ticket,
+    extraNotifyUserIds: Array<string | null | undefined> = [],
+  ): void {
+    const participantIds = this.getTicketParticipantIds(ticket, extraNotifyUserIds);
+    const collaboratorIds = (ticket.collaborators ?? [])
+      .map((c) => c.user_id)
+      .filter(Boolean);
     this.gateway.emitTicketUpdated({
       ...(ticket.tenant_id ? { tenant_id: ticket.tenant_id } : {}),
       ticket_id: ticket.ticket_id,
@@ -625,23 +852,45 @@ export class TicketsService {
       priority: ticket.priority,
       is_urgent_bumped: ticket.is_urgent_bumped,
       assigned_agent_id: ticket.assigned_agent_id,
+      ...(collaboratorIds.length > 0 || ticket.collaborators ? { collaborator_ids: collaboratorIds } : {}),
+      ...(participantIds.length > 0 ? { participant_user_ids: participantIds } : {}),
+      ...(ticket.csat_rating !== undefined ? { csat_rating: ticket.csat_rating } : {}),
     });
   }
 
   /**
    * TASK 2.2 - Danh sách Ticket có lọc và phân trang.
+   * Khi userRole === 'agent': chỉ trả về ticket được phân công chính hoặc đồng hỗ trợ.
    */
-  findAll(query: QueryTicketDto, tenantId: string) {
+  findAll(
+    query: QueryTicketDto,
+    tenantId: string,
+    currentUserId?: string,
+    userRole?: string,
+  ) {
     return withTenant(this.ticketRepo.manager.dataSource, tenantId, (manager) =>
-      this.listTickets(query, manager.getRepository(Ticket), tenantId),
+      this.listTickets(
+        query,
+        manager.getRepository(Ticket),
+        tenantId,
+        currentUserId,
+        userRole,
+      ),
     );
   }
 
-  private async listTickets(query: QueryTicketDto, repository: Repository<Ticket>, tenantId: string): Promise<{
+  private async listTickets(
+    query: QueryTicketDto,
+    repository: Repository<Ticket>,
+    tenantId: string,
+    currentUserId?: string,
+    userRole?: string,
+  ): Promise<{
     total: number;
     page: number;
     limit: number;
     totalPages: number;
+    tab_counts?: { all: number; urgent: number; unassigned: number; mine: number };
     data: Ticket[];
   }> {
     const page =
@@ -699,10 +948,38 @@ export class TicketsService {
       );
     }
 
+    const isAgentScope =
+      userRole?.toLowerCase() === 'agent' && Boolean(currentUserId);
+
+    if (isAgentScope) {
+      filterQb.andWhere(
+        `(
+          ticket.assigned_agent_id = :scopedAgentId
+          OR EXISTS (
+            SELECT 1
+            FROM public.ticket_collaborators tc
+            WHERE tc.ticket_id = ticket.ticket_id
+              AND tc.tenant_id = :tenantId
+              AND tc.user_id = :scopedAgentId
+          )
+        )`,
+        { scopedAgentId: currentUserId, tenantId },
+      );
+    }
+
     if (query.assigned_agent_id) {
       filterQb.andWhere(
-        'ticket.assigned_agent_id = :assigned_agent_id',
-        { assigned_agent_id: query.assigned_agent_id },
+        `(
+          ticket.assigned_agent_id = :assigned_agent_id
+          OR EXISTS (
+            SELECT 1
+            FROM public.ticket_collaborators tc_filter
+            WHERE tc_filter.ticket_id = ticket.ticket_id
+              AND tc_filter.tenant_id = :tenantId
+              AND tc_filter.user_id = :assigned_agent_id
+          )
+        )`,
+        { assigned_agent_id: query.assigned_agent_id, tenantId },
       );
     }
 
@@ -724,6 +1001,72 @@ export class TicketsService {
       );
     }
 
+    let tab_counts:
+      | { all: number; urgent: number; unassigned: number; mine: number }
+      | undefined;
+    if (typeof repository.manager?.query === 'function') {
+      try {
+        const rows: Array<{
+          all_count: string;
+          urgent_count: string;
+          unassigned_count: string;
+          mine_count: string;
+        }> = isAgentScope
+          ? await repository.manager.query(
+              `SELECT
+                 COUNT(*) AS all_count,
+                 COUNT(*) FILTER (WHERE t.priority = 'urgent' OR t.is_urgent_bumped = true) AS urgent_count,
+                 0 AS unassigned_count,
+                 COUNT(*) AS mine_count
+               FROM public.tickets t
+               WHERE t.tenant_id = $1
+                 AND t.status NOT IN ('resolved', 'closed')
+                 AND (
+                   t.assigned_agent_id = $2::uuid
+                   OR EXISTS (
+                     SELECT 1 FROM public.ticket_collaborators tc
+                     WHERE tc.ticket_id = t.ticket_id
+                       AND tc.tenant_id = $1
+                       AND tc.user_id = $2::uuid
+                   )
+                 )`,
+              [tenantId, currentUserId],
+            )
+          : await repository.manager.query(
+              `SELECT
+                 COUNT(*) AS all_count,
+                 COUNT(*) FILTER (WHERE t.priority = 'urgent' OR t.is_urgent_bumped = true) AS urgent_count,
+                 COUNT(*) FILTER (WHERE t.assigned_agent_id IS NULL) AS unassigned_count,
+                 COUNT(*) FILTER (
+                   WHERE $2::uuid IS NOT NULL AND (
+                     t.assigned_agent_id = $2::uuid
+                     OR EXISTS (
+                       SELECT 1 FROM public.ticket_collaborators tc
+                       WHERE tc.ticket_id = t.ticket_id
+                         AND tc.tenant_id = $1
+                         AND tc.user_id = $2::uuid
+                     )
+                   )
+                 ) AS mine_count
+               FROM public.tickets t
+               WHERE t.tenant_id = $1
+                 AND t.status NOT IN ('resolved', 'closed')`,
+              [tenantId, currentUserId ?? null],
+            );
+        const r = rows[0];
+        if (r) {
+          tab_counts = {
+            all: Number(r.all_count ?? 0),
+            urgent: Number(r.urgent_count ?? 0),
+            unassigned: Number(r.unassigned_count ?? 0),
+            mine: Number(r.mine_count ?? 0),
+          };
+        }
+      } catch {
+        // Bỏ qua nếu đang chạy mock repository trong unit test
+      }
+    }
+
     const total = await filterQb.getCount();
     if (total === 0) {
       return {
@@ -731,22 +1074,30 @@ export class TicketsService {
         page,
         limit,
         totalPages: 0,
+        tab_counts,
         data: [],
       };
     }
 
-    // Luôn đẩy ticket URGENT (priority = 'urgent' hoặc is_urgent_bumped = true) lên đầu hàng đợi Shop
-    const orderedIds = await filterQb
-      .clone()
-      .select('ticket.ticket_id', 'ticket_id')
-      .addSelect(
-        `CASE WHEN ticket.priority = 'urgent' OR ticket.is_urgent_bumped = true THEN 0 ELSE 1 END`,
-        'urgent_sort_rank',
-      )
-      .orderBy('urgent_sort_rank', 'ASC')
-      .addOrderBy('ticket.is_urgent_bumped', 'DESC')
-      .addOrderBy('ticket.created_at', 'DESC')
-      .addOrderBy('ticket.ticket_id', 'ASC')
+    const orderedQb = filterQb.clone().select('ticket.ticket_id', 'ticket_id');
+    if (query.sort === 'latest') {
+      orderedQb
+        .orderBy('ticket.created_at', 'DESC')
+        .addOrderBy('ticket.ticket_id', 'ASC');
+    } else {
+      // Mặc định: đẩy ticket URGENT lên đầu hàng đợi Shop
+      orderedQb
+        .addSelect(
+          `CASE WHEN ticket.priority = 'urgent' OR ticket.is_urgent_bumped = true THEN 0 ELSE 1 END`,
+          'urgent_sort_rank',
+        )
+        .orderBy('urgent_sort_rank', 'ASC')
+        .addOrderBy('ticket.is_urgent_bumped', 'DESC')
+        .addOrderBy('ticket.created_at', 'DESC')
+        .addOrderBy('ticket.ticket_id', 'ASC');
+    }
+
+    const orderedIds = await orderedQb
       .offset(skip)
       .limit(limit)
       .getRawMany<{ ticket_id: string }>();
@@ -758,6 +1109,7 @@ export class TicketsService {
         page,
         limit,
         totalPages: Math.ceil(total / limit),
+        tab_counts,
         data: [],
       };
     }
@@ -766,6 +1118,8 @@ export class TicketsService {
       .createQueryBuilder('ticket')
       .leftJoinAndSelect('ticket.customer', 'customer')
       .leftJoinAndSelect('ticket.assigned_agent', 'assigned_agent')
+      .leftJoinAndSelect('ticket.collaborators', 'collaborators')
+      .leftJoinAndSelect('collaborators.user', 'collaborator_user')
       .leftJoinAndSelect('ticket.channel', 'channel')
       .leftJoinAndSelect('ticket.messages', 'messages')
       .where('ticket.tenant_id = :tenantId', { tenantId })
@@ -782,6 +1136,7 @@ export class TicketsService {
       page,
       limit,
       totalPages: Math.ceil(total / limit),
+      tab_counts,
       data,
     };
   }
@@ -791,6 +1146,7 @@ export class TicketsService {
     dto: UpdateTicketDto,
     changedBy: string | null = null,
     tenantId?: string,
+    actorRole?: string,
   ): Promise<Ticket> {
     if (dto.status === undefined && dto.priority === undefined) {
       throw new BadRequestException(
@@ -818,6 +1174,22 @@ export class TicketsService {
         throw new NotFoundException(
           `Không tìm thấy yêu cầu hỗ trợ với mã/ID: ${identifier}`,
         );
+      }
+
+      if (actorRole?.toLowerCase() === 'agent') {
+        let isCollab = false;
+        if (changedBy) {
+          const collabRows: Array<{ id: string }> = await manager.query(
+            `SELECT id FROM public.ticket_collaborators WHERE ticket_id = $1 AND user_id = $2 LIMIT 1`,
+            [ticket.ticket_id, changedBy],
+          );
+          isCollab = collabRows.length > 0;
+        }
+        if (!changedBy || (ticket.assigned_agent_id !== changedBy && !isCollab)) {
+          throw new ForbiddenException(
+            'Bạn chỉ có quyền cập nhật các yêu cầu được phân công hoặc đồng hỗ trợ.',
+          );
+        }
       }
 
       const oldStatus = ticket.status;
@@ -868,6 +1240,22 @@ export class TicketsService {
           )
         : await this.ticketRepo.manager.transaction(runInTx);
     this.publishTicketUpdated(updated);
+    if (
+      dto.status &&
+      ['closed', 'resolved'].includes(dto.status) &&
+      updated.tenant_id &&
+      this.moduleRef
+    ) {
+      void import('../telegram/telegram.service.js')
+        .then(({ TelegramService }) => {
+          const tg = this.moduleRef?.get(TelegramService, { strict: false });
+          return tg?.notifyTicketClosedWithCsat?.(
+            updated.tenant_id!,
+            updated.ticket_id,
+          );
+        })
+        .catch(() => undefined);
+    }
     return updated;
   }
 
@@ -897,6 +1285,8 @@ export class TicketsService {
         'ticket.assigned_agent',
         'assigned_agent',
       )
+      .leftJoinAndSelect('ticket.collaborators', 'collaborators')
+      .leftJoinAndSelect('collaborators.user', 'collaborator_user')
       .leftJoinAndSelect('ticket.team', 'team')
       .leftJoinAndSelect('ticket.channel', 'channel')
       .leftJoinAndSelect('ticket.sla', 'sla')
@@ -934,10 +1324,29 @@ export class TicketsService {
 
     return ticket;
   }
-  findInboxTicket(identifier: string, tenantId: string) {
-    return withTenant(this.ticketRepo.manager.dataSource, tenantId, (manager) =>
-      this.findById(identifier, manager, tenantId),
+
+  async findInboxTicket(
+    identifier: string,
+    tenantId: string,
+    actor?: { userId?: string | null; role?: string | null },
+  ): Promise<Ticket> {
+    const ticket = await withTenant(
+      this.ticketRepo.manager.dataSource,
+      tenantId,
+      (manager) => this.findById(identifier, manager, tenantId),
     );
+    this.assertActorCanAccessTicket(ticket, actor);
+    return ticket;
+  }
+
+  async assertAgentCanAccessTicket(
+    identifier: string,
+    tenantId: string,
+    userId?: string | null,
+    role?: string | null,
+  ): Promise<void> {
+    if (!role || role.toLowerCase() !== 'agent') return;
+    await this.findInboxTicket(identifier, tenantId, { userId, role });
   }
 
   async getActiveAgents(tenantId: string) {
@@ -960,16 +1369,35 @@ export class TicketsService {
     tenantId?: string,
   ): Promise<Ticket> {
     let ticket: Ticket;
+    let previousAssignedAgentId: string | null = null;
     if (tenantId && this.ticketRepo.manager?.dataSource) {
       ticket = await withTenant(
         this.ticketRepo.manager.dataSource,
         tenantId,
         async (manager) => {
+          const prev = await manager
+            .getRepository(Ticket)
+            .createQueryBuilder('t')
+            .where('(t.ticket_id::text = :id OR t.ticket_code = :id)', { id: ticketId })
+            .andWhere('t.tenant_id = :tenantId', { tenantId })
+            .select(['t.ticket_id', 't.assigned_agent_id'])
+            .getOne();
+          previousAssignedAgentId = prev?.assigned_agent_id ?? null;
+
           const assignedTicket = await this.roundRobinService.assignNextAgent(
             ticketId,
             manager,
             allowReassign,
           );
+          if (assignedTicket.assigned_agent_id) {
+            await manager
+              .getRepository(TicketCollaborator)
+              .delete({
+                ticket_id: assignedTicket.ticket_id,
+                user_id: assignedTicket.assigned_agent_id,
+              })
+              .catch(() => undefined);
+          }
           return this.findById(assignedTicket.ticket_id, manager);
         },
       );
@@ -979,7 +1407,7 @@ export class TicketsService {
         : await this.roundRobinService.assignNextAgent(ticketId);
       ticket = await this.findById(assignedTicket.ticket_id);
     }
-    this.publishTicketUpdated(ticket);
+    this.publishTicketUpdated(ticket, [previousAssignedAgentId]);
     return ticket;
   }
 
@@ -988,6 +1416,7 @@ export class TicketsService {
     agentId: string,
     tenantId?: string,
   ): Promise<Ticket> {
+    let previousAssignedAgentId: string | null = null;
     const runInTx = async (manager: import('typeorm').EntityManager) => {
       const ticketRepo = manager.getRepository(Ticket);
       const userRepo = manager.getRepository(User);
@@ -1031,9 +1460,20 @@ export class TicketsService {
         );
       }
 
+      previousAssignedAgentId = ticket.assigned_agent_id;
       ticket.assigned_agent_id = agent.user_id;
 
       await ticketRepo.save(ticket);
+
+      // Nếu nhân viên mới được gán chính trước đó là đồng hỗ trợ -> gỡ trùng
+      try {
+        await manager.getRepository(TicketCollaborator).delete({
+          ticket_id: ticket.ticket_id,
+          user_id: agent.user_id,
+        });
+      } catch {
+        // Bỏ qua nếu mock transaction không đăng ký TicketCollaborator repo
+      }
 
       this.logger.log(
         `Đã phân công Ticket ${ticket.ticket_code} cho Agent ${agent.user_id}`,
@@ -1050,7 +1490,142 @@ export class TicketsService {
             runInTx,
           )
         : await this.ticketRepo.manager.transaction(runInTx);
-    this.publishTicketUpdated(updated);
+    this.publishTicketUpdated(updated, [previousAssignedAgentId]);
+    return updated;
+  }
+
+  /**
+   * Thêm nhân viên đồng hỗ trợ (Collaborator) vào ticket — chỉ Admin / Manager.
+   */
+  async addCollaborator(
+    ticketId: string,
+    agentId: string,
+    addedBy: string | null,
+    tenantId: string,
+  ): Promise<Ticket> {
+    const updated = await withTenant(
+      this.ticketRepo.manager.dataSource,
+      tenantId,
+      async (manager) => {
+        const ticketRepo = manager.getRepository(Ticket);
+        const userRepo = manager.getRepository(User);
+        const collabRepo = manager.getRepository(TicketCollaborator);
+
+        const ticket = await ticketRepo
+          .createQueryBuilder('ticket')
+          .setLock('pessimistic_write')
+          .where('(ticket.ticket_id::text = :id OR ticket.ticket_code = :id)', {
+            id: ticketId,
+          })
+          .andWhere('ticket.tenant_id = :tenantId', { tenantId })
+          .getOne();
+
+        if (!ticket) {
+          throw new NotFoundException('Không tìm thấy Ticket');
+        }
+
+        const staff = await userRepo
+          .createQueryBuilder('user')
+          .innerJoin('user.role', 'role')
+          .where('user.user_id = :agentId', { agentId })
+          .andWhere('user.tenant_id = :tenantId', { tenantId })
+          .andWhere('LOWER(role.role_name) IN (:...roles)', {
+            roles: ['agent', 'manager', 'admin'],
+          })
+          .andWhere('LOWER(user.status) = :status', { status: 'active' })
+          .getOne();
+
+        if (!staff) {
+          throw new BadRequestException(
+            'Nhân viên không tồn tại trong doanh nghiệp, không có vai trò hỗ trợ hoặc không hoạt động',
+          );
+        }
+
+        if (ticket.assigned_agent_id === staff.user_id) {
+          throw new BadRequestException(
+            'Nhân viên này đã là người phụ trách chính của yêu cầu hỗ trợ',
+          );
+        }
+
+        const existing = await collabRepo.findOne({
+          where: {
+            tenant_id: tenantId,
+            ticket_id: ticket.ticket_id,
+            user_id: staff.user_id,
+          },
+        });
+
+        if (!existing) {
+          await collabRepo.save(
+            collabRepo.create({
+              tenant_id: tenantId,
+              ticket_id: ticket.ticket_id,
+              user_id: staff.user_id,
+              added_by: addedBy,
+            }),
+          );
+        }
+
+        this.logger.log(
+          `Đã thêm đồng hỗ trợ ${staff.user_id} vào Ticket ${ticket.ticket_code} (bởi ${addedBy ?? 'system'})`,
+        );
+
+        return this.findById(ticket.ticket_id, manager, tenantId);
+      },
+    );
+
+    this.publishTicketUpdated(updated, [agentId]);
+    return updated;
+  }
+
+  /**
+   * Gỡ nhân viên đồng hỗ trợ (Collaborator) khỏi ticket — chỉ Admin / Manager.
+   */
+  async removeCollaborator(
+    ticketId: string,
+    collaboratorUserId: string,
+    tenantId: string,
+  ): Promise<Ticket> {
+    const updated = await withTenant(
+      this.ticketRepo.manager.dataSource,
+      tenantId,
+      async (manager) => {
+        const ticketRepo = manager.getRepository(Ticket);
+        const collabRepo = manager.getRepository(TicketCollaborator);
+
+        const ticket = await ticketRepo
+          .createQueryBuilder('ticket')
+          .where('(ticket.ticket_id::text = :id OR ticket.ticket_code = :id)', {
+            id: ticketId,
+          })
+          .andWhere('ticket.tenant_id = :tenantId', { tenantId })
+          .getOne();
+
+        if (!ticket) {
+          throw new NotFoundException('Không tìm thấy Ticket');
+        }
+
+        const result = await collabRepo.delete({
+          tenant_id: tenantId,
+          ticket_id: ticket.ticket_id,
+          user_id: collaboratorUserId,
+        });
+
+        if (!result.affected) {
+          throw new NotFoundException(
+            'Nhân viên này không nằm trong danh sách đồng hỗ trợ của yêu cầu',
+          );
+        }
+
+        this.logger.log(
+          `Đã gỡ đồng hỗ trợ ${collaboratorUserId} khỏi Ticket ${ticket.ticket_code}`,
+        );
+
+        return this.findById(ticket.ticket_id, manager, tenantId);
+      },
+    );
+
+    this.publishTicketUpdated(updated, [collaboratorUserId]);
     return updated;
   }
 
@@ -1062,8 +1637,9 @@ export class TicketsService {
     tenantId: string,
     page = 1,
     limit = 20,
+    actor?: { userId?: string | null; role?: string | null },
   ) {
-    const ticket = await this.findInboxTicket(identifier, tenantId);
+    const ticket = await this.findInboxTicket(identifier, tenantId, actor);
 
     const allMessages = [...(ticket.messages ?? [])].sort(
       (a, b) =>
@@ -1084,6 +1660,7 @@ export class TicketsService {
       attachments: message.attachments ?? null,
       created_at: message.created_at,
       is_ai_draft: message.is_ai_draft,
+      source_channel: message.source_channel ?? ticket.channel?.channel_type ?? null,
     }));
 
     return {
@@ -1091,6 +1668,7 @@ export class TicketsService {
       ticket_code: ticket.ticket_code,
       subject: ticket.subject,
       channel: ticket.channel?.channel_type ?? null,
+      last_active_channel: ticket.last_active_channel ?? ticket.channel?.channel_type ?? null,
       status: ticket.status,
       priority: ticket.priority,
       sentiment_label: ticket.sentiment_label,

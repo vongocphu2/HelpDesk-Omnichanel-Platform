@@ -77,6 +77,7 @@ export class DashboardService {
   async getSummary(
     tenantId: string,
     query: DashboardSummaryQueryDto = {},
+    actor?: { userId?: string | null; role?: string | null },
   ): Promise<DashboardSummaryResult> {
     const fromDate = query.from ? validateCalendarDate(query.from, 'from') : null;
     const toDate = query.to ? validateCalendarDate(query.to, 'to') : null;
@@ -87,8 +88,21 @@ export class DashboardService {
       );
     }
 
+    const isAgentScope =
+      actor?.role?.toLowerCase() === 'agent' && Boolean(actor.userId);
+    const agentFilterSql = isAgentScope
+      ? ` AND (t.assigned_agent_id = $4::uuid OR EXISTS (
+            SELECT 1 FROM public.ticket_collaborators tc
+            WHERE tc.ticket_id = t.ticket_id
+              AND tc.tenant_id = $1
+              AND tc.user_id = $4::uuid
+          ))`
+      : '';
+
     return withTenant(this.dataSource, tenantId, async (manager) => {
-      const params = [tenantId, fromDate, toDate];
+      const params = isAgentScope
+        ? [tenantId, fromDate, toDate, actor!.userId]
+        : [tenantId, fromDate, toDate];
 
       const totalsRows: TotalsRow[] = await manager.query(
         `
@@ -99,7 +113,7 @@ export class DashboardService {
           FROM public.tickets t
           WHERE t.tenant_id = $1
             AND ($2::date IS NULL OR t.created_at >= ($2::date)::timestamp)
-            AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)
+            AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)${agentFilterSql}
         `,
         params,
       );
@@ -115,7 +129,7 @@ export class DashboardService {
            AND c.tenant_id = t.tenant_id
           WHERE t.tenant_id = $1
             AND ($2::date IS NULL OR t.created_at >= ($2::date)::timestamp)
-            AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)
+            AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)${agentFilterSql}
           GROUP BY c.channel_type
           ORDER BY count DESC, c.channel_type ASC
         `,
@@ -130,7 +144,7 @@ export class DashboardService {
           FROM public.tickets t
           WHERE t.tenant_id = $1
             AND ($2::date IS NULL OR t.created_at >= ($2::date)::timestamp)
-            AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)
+            AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)${agentFilterSql}
           GROUP BY label
           ORDER BY count DESC, label ASC
         `,
@@ -144,7 +158,7 @@ export class DashboardService {
             FROM public.tickets t
             WHERE t.tenant_id = $1
               AND ($2::date IS NULL OR t.created_at >= ($2::date)::timestamp)
-              AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)
+              AND ($3::date IS NULL OR t.created_at < (($3::date) + interval '1 day')::timestamp)${agentFilterSql}
           ),
           ticket_sla AS (
             SELECT

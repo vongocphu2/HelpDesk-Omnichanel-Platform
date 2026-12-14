@@ -1,7 +1,7 @@
 import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import {
-    Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory,
+    Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory, TicketCollaborator,
 } from '../../database/entities/index.js';
 import { TicketsService } from './tickets.service.js';
 import { RoundRobinAssignmentService } from './round-robin-assignment.service.js';
@@ -17,7 +17,7 @@ import { AiModule } from '../ai/ai.module.js';
         TicketsRealtimeModule,
         forwardRef(() => AiModule),
         TypeOrmModule.forFeature([
-            Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory,
+            Ticket, User, Role, Channel, TicketMessage, TicketStatusHistory, TicketCollaborator,
         ]),
     ],
     controllers: [TicketsController],

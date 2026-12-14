@@ -5,6 +5,25 @@ export interface ValidatedTelegramUpdate {
   message?: {
     message_id: number;
     text?: string;
+    caption?: string;
+    contact?: {
+      phone_number: string;
+      first_name?: string;
+      last_name?: string;
+      user_id?: number;
+    };
+    photo?: Array<{
+      file_id: string;
+      width?: number;
+      height?: number;
+      file_size?: number;
+    }>;
+    document?: {
+      file_id: string;
+      file_name?: string;
+      mime_type?: string;
+      file_size?: number;
+    };
     chat: {
       id: number;
       type: string;
@@ -14,6 +33,23 @@ export interface ValidatedTelegramUpdate {
       first_name: string;
       last_name?: string;
       username?: string;
+    };
+  };
+  callback_query?: {
+    id: string;
+    data?: string;
+    from: {
+      id: number;
+      first_name: string;
+      last_name?: string;
+      username?: string;
+    };
+    message?: {
+      message_id: number;
+      chat: {
+        id: number;
+        type: string;
+      };
     };
   };
 }
@@ -29,6 +65,20 @@ export function assertValidTelegramUpdate(
 
   if (!isObject(value) || !isInteger(value.update_id) || value.update_id < 0) {
     throw new BadRequestException('Telegram update_id không hợp lệ');
+  }
+
+  if (value.callback_query !== undefined) {
+    const cq = value.callback_query;
+    if (
+      !isObject(cq) ||
+      typeof cq.id !== 'string' ||
+      cq.id.length === 0 ||
+      !isObject(cq.from) ||
+      !isInteger(cq.from.id) ||
+      cq.from.id <= 0
+    ) {
+      throw new BadRequestException('Telegram callback_query không hợp lệ');
+    }
   }
 
   if (value.message === undefined) {

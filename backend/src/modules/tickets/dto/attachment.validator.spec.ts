@@ -3,6 +3,7 @@ import { validate } from 'class-validator';
 import {
   AttachmentValidator,
   MAX_ATTACHMENT_BYTES,
+  parseInlineDataUri,
 } from './attachment.validator.js';
 import { CreateTicketDto } from './create-ticket.dto.js';
 
@@ -56,5 +57,29 @@ describe('Customer Portal attachments', () => {
     ).toBe(true);
     dto.attachment_url = imageData(225 * 1024);
     expect(await validate(dto)).toEqual([]);
+  });
+
+  it('supports WEBP and GIF inline images and rejects forged headers', () => {
+    const webpBytes = Buffer.from('RIFF\x12\x00\x00\x00WEBPVP8 ', 'latin1');
+    const webpUri = `data:image/webp;base64,${webpBytes.toString('base64')}`;
+    expect(validator.validate(webpUri)).toBe(true);
+    expect(parseInlineDataUri(webpUri)).toMatchObject({
+      mime: 'image/webp',
+      ext: 'webp',
+      isImage: true,
+    });
+
+    const gifBytes = Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1');
+    const gifUri = `data:image/gif;base64,${gifBytes.toString('base64')}`;
+    expect(validator.validate(gifUri)).toBe(true);
+    expect(parseInlineDataUri(gifUri)).toMatchObject({
+      mime: 'image/gif',
+      ext: 'gif',
+      isImage: true,
+    });
+
+    const fakeWebp = `data:image/webp;base64,${Buffer.from('NOT_A_WEBP_FILE').toString('base64')}`;
+    expect(validator.validate(fakeWebp)).toBe(false);
+    expect(parseInlineDataUri(fakeWebp)).toBeNull();
   });
 });

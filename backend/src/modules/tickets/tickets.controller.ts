@@ -2,6 +2,7 @@ import {
     Controller,
     Get,
     Post,
+    Delete,
     Body,
     Param,
     Query,
@@ -15,9 +16,10 @@ import {
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { ApiTags, ApiOperation, ApiResponse, ApiParam, ApiBearerAuth } from '@nestjs/swagger';
-import { IsString, IsOptional, IsBoolean, MinLength, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsBoolean, IsIn, MaxLength, Validate } from 'class-validator';
 import { TicketsService } from './tickets.service.js';
 import { CreateTicketDto } from './dto/create-ticket.dto.js';
+import { AttachmentValidator } from './dto/attachment.validator.js';
 import { QueryTicketDto } from './dto/query-ticket.dto.js';
 import { ConversationQueryDto } from './dto/conversation-query.dto.js';
 import { UpdateTicketDto } from './dto/update-ticket.dto.js';
@@ -30,14 +32,23 @@ import { SmartReplyService } from '../ai/smart-reply.service.js';
 import { OutboundDispatcherService } from './outbound-dispatcher.service.js';
 
 class SendReplyBodyDto {
+    @IsOptional()
     @IsString()
-    @MinLength(1)
     @MaxLength(5000)
-    content!: string;
+    content?: string;
+
+    @IsOptional()
+    @IsString()
+    @Validate(AttachmentValidator)
+    attachment_url?: string;
 
     @IsOptional()
     @IsBoolean()
     is_ai_draft?: boolean;
+
+    @IsOptional()
+    @IsIn(['web', 'email', 'telegram'])
+    reply_channel?: 'web' | 'email' | 'telegram';
 }
 
 @ApiTags('Tickets (Quản lý Yêu cầu Hỗ trợ)')
@@ -93,7 +104,12 @@ export class TicketsController {
         description: 'Lấy danh sách vé thành công.',
     })
     async findAll(@Query() query: QueryTicketDto, @Req() request: AuthenticatedRequest) {
-        const result = await this.ticketsService.findAll(query, request.user.tenant_id);
+        const result = await this.ticketsService.findAll(
+            query,
+            request.user.tenant_id,
+            request.user.user_id,
+            request.user.role,
+        );
         return {
             statusCode: HttpStatus.OK,
             message: 'Lấy danh sách vé hỗ trợ thành công',
@@ -134,12 +150,21 @@ export class TicketsController {
         dto: UpdateTicketDto,
         @Req() request: AuthenticatedRequest,
     ) {
-        const ticket = await this.ticketsService.update(
-            id,
-            dto,
-            request.user.user_id,
-            request.user.tenant_id,
-        );
+        const ticket =
+            request.user.role?.toLowerCase() === 'agent'
+                ? await this.ticketsService.update(
+                      id,
+                      dto,
+                      request.user.user_id,
+                      request.user.tenant_id,
+                      request.user.role,
+                  )
+                : await this.ticketsService.update(
+                      id,
+                      dto,
+                      request.user.user_id,
+                      request.user.tenant_id,
+                  );
         return {
             statusCode: HttpStatus.OK,
             message: 'Cập nhật ticket thành công',
@@ -199,6 +224,7 @@ export class TicketsController {
             request.user.tenant_id,
             query.page,
             query.limit,
+            { userId: request.user.user_id, role: request.user.role },
         );
         return {
             statusCode: HttpStatus.OK,
@@ -226,6 +252,18 @@ export class TicketsController {
     @ApiResponse({ status: HttpStatus.SERVICE_UNAVAILABLE, description: 'Dịch vụ AI chưa sẵn sàng.' })
     @ApiResponse({ status: HttpStatus.GATEWAY_TIMEOUT, description: 'Dịch vụ AI phản hồi quá chậm.' })
     async getSmartReply(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
+        if (
+            request.user.role?.toLowerCase() === 'agent' &&
+            request.user.tenant_id &&
+            typeof this.ticketsService.assertAgentCanAccessTicket === 'function'
+        ) {
+            await this.ticketsService.assertAgentCanAccessTicket(
+                id,
+                request.user.tenant_id,
+                request.user.user_id,
+                request.user.role,
+            );
+        }
         const result = request.user.tenant_id
             ? await this.smartReplyService.generateDraft(id, request.user.tenant_id)
             : await this.smartReplyService.generateDraft(id);
@@ -248,7 +286,11 @@ export class TicketsController {
     async reTriageTicket(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
         const { DecisionGateService } = await import('../ai/decision-gate.service.js');
         const decisionGate = this.moduleRef.get(DecisionGateService, { strict: false });
-        const ticket = await this.ticketsService.findInboxTicket(id, request.user.tenant_id);
+        const ticket = await this.ticketsService.findInboxTicket(
+            id,
+            request.user.tenant_id,
+            { userId: request.user.user_id, role: request.user.role },
+        );
         const result = await decisionGate.process(request.user.tenant_id, ticket.ticket_id);
         return {
             statusCode: HttpStatus.OK,
@@ -277,8 +319,14 @@ export class TicketsController {
         const result = await this.outboundDispatcher.sendReply(
             id,
             request.user.user_id,
-            { content: dto.content, is_ai_draft: dto.is_ai_draft },
+            {
+                content: dto.content ?? '',
+                attachment_url: dto.attachment_url,
+                is_ai_draft: dto.is_ai_draft,
+                reply_channel: dto.reply_channel,
+            },
             request.user.tenant_id,
+            request.user.role,
         );
         return {
             statusCode: HttpStatus.CREATED,
@@ -332,6 +380,53 @@ export class TicketsController {
         };
     }
 
+    @Post(':id/collaborators')
+    @HttpCode(HttpStatus.CREATED)
+    @ApiBearerAuth()
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles('admin', 'manager')
+    @ApiOperation({ summary: 'Thêm nhân viên đồng hỗ trợ vào Ticket (Admin/Manager)' })
+    async addCollaborator(
+        @Param('id') id: string,
+        @Body(new ValidationPipe({ whitelist: true, transform: true })) dto: AssignTicketDto,
+        @Req() request: AuthenticatedRequest,
+    ) {
+        const data = await this.ticketsService.addCollaborator(
+            id,
+            dto.agent_id,
+            request.user.user_id,
+            request.user.tenant_id,
+        );
+        return {
+            statusCode: HttpStatus.CREATED,
+            message: 'Đã thêm nhân viên đồng hỗ trợ vào yêu cầu',
+            data,
+        };
+    }
+
+    @Delete(':id/collaborators/:userId')
+    @HttpCode(HttpStatus.OK)
+    @ApiBearerAuth()
+    @UseGuards(AuthGuard, RolesGuard)
+    @Roles('admin', 'manager')
+    @ApiOperation({ summary: 'Gỡ nhân viên đồng hỗ trợ khỏi Ticket (Admin/Manager)' })
+    async removeCollaborator(
+        @Param('id') id: string,
+        @Param('userId') userId: string,
+        @Req() request: AuthenticatedRequest,
+    ) {
+        const data = await this.ticketsService.removeCollaborator(
+            id,
+            userId,
+            request.user.tenant_id,
+        );
+        return {
+            statusCode: HttpStatus.OK,
+            message: 'Đã gỡ nhân viên đồng hỗ trợ khỏi yêu cầu',
+            data,
+        };
+    }
+
     @Get(':id')
     @ApiBearerAuth()
     @UseGuards(AuthGuard, RolesGuard)
@@ -355,7 +450,11 @@ export class TicketsController {
         description: 'Không tìm thấy vé hỗ trợ tương ứng.',
     })
     async findById(@Param('id') id: string, @Req() request: AuthenticatedRequest) {
-        const ticket = await this.ticketsService.findInboxTicket(id, request.user.tenant_id);
+        const ticket = await this.ticketsService.findInboxTicket(
+            id,
+            request.user.tenant_id,
+            { userId: request.user.user_id, role: request.user.role },
+        );
         return {
             statusCode: HttpStatus.OK,
             message: 'Lấy chi tiết vé thành công',
