@@ -36,11 +36,13 @@ export function connectInboxSocket({
   onNewMessage,
   onTicketUpdated,
   onTriageCompleted,
+  onTyping,
 } = {}) {
   if (typeof window === 'undefined' || !token) {
     return {
       joinTicket: () => {},
       leaveTicket: () => {},
+      emitTyping: () => {},
       disconnect: () => {},
       getSocket: () => null,
     };
@@ -99,7 +101,21 @@ export function connectInboxSocket({
     }
   });
 
+  socket.on('typing', (payload) => {
+    if (payload && typeof payload === 'object') {
+      onTyping?.(payload);
+    }
+  });
+
   return {
+    emitTyping(ticketUuid, ticketCode, isTyping) {
+      if (!socket.connected) return;
+      socket.emit('typing', {
+        ticket_id: ticketUuid || undefined,
+        ticket_code: ticketCode || undefined,
+        is_typing: Boolean(isTyping),
+      });
+    },
     joinTicket(ticketUuid) {
       if (!isValidUuid(ticketUuid)) return;
       const normalized = ticketUuid.trim();

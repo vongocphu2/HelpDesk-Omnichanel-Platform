@@ -29,6 +29,21 @@ export class TicketMessage {
     @Column({ type: 'boolean', default: false })
     is_ai_draft: boolean;
 
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    source_channel: string | null; // web | email | telegram
+
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    rag_mode: string | null;
+
+    @Column({ type: 'double precision', nullable: true })
+    rag_top_score: number | null;
+
+    @Column({ type: 'double precision', nullable: true })
+    rag_threshold_used: number | null;
+
+    @Column({ type: 'jsonb', nullable: true })
+    rag_chunk_ids: string[] | null;
+
     @CreateDateColumn({ type: 'timestamp', default: () => 'CURRENT_TIMESTAMP' })
     created_at: Date;
 

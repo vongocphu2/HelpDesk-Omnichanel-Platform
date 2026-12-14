@@ -152,7 +152,7 @@ export default function DemoStorefront({ shopSlug }) {
           <span className="demo-store-logo-mark">
             {shopSlug === "shop-a" ? "A" : "B"}
           </span>
-          <span>{store.name}<small>DEMO STOREFRONT</small></span>
+          <span>{store.name}<small>CỬA HÀNG MINH HỌA</small></span>
         </a>
         <nav className="demo-store-nav" aria-label="Điều hướng cửa hàng">
           <a href="#products">Sản phẩm</a>
@@ -191,7 +191,7 @@ export default function DemoStorefront({ shopSlug }) {
           <div className="demo-hero-art-shape demo-art-shape-one" />
           <div className="demo-hero-art-shape demo-art-shape-two" />
           <div className="demo-hero-art-label">
-            <span>NEW COLLECTION</span>
+            <span>BỘ SƯU TẬP MỚI</span>
             <strong>01 / 04</strong>
           </div>
           <span className="demo-hero-art-initial">
@@ -252,7 +252,7 @@ export default function DemoStorefront({ shopSlug }) {
 
       <footer className="demo-store-footer" id="story">
         <span>{store.name} · Cửa hàng minh họa</span>
-        <span>HelpDesk+ Web Widget Demo</span>
+        <span>Tiện ích Hỗ trợ HelpDesk+</span>
       </footer>
 
       {cartNotice && <div className="demo-cart-notice" role="status">{cartNotice}</div>}

@@ -160,7 +160,7 @@ describe('AI Copilot DecisionGateService (Task 6.5)', () => {
     }
   });
 
-  it('ALWAYS saves draft and keeps ticket open with 0 outbound sends even when can_auto_resolve=true and high confidence', async () => {
+  it('auto-replies directly to customer for high-confidence FAQ when not paused and not urgent', async () => {
     const { gate, tenantId, ticket, ticketRepo, sendReply, assignNextAgent, emitTriageCompleted, emitTicketUpdated } =
       setup({
         priority: 'medium',
@@ -169,28 +169,30 @@ describe('AI Copilot DecisionGateService (Task 6.5)', () => {
           confidence_score: 0.98,
           is_urgent: false,
           sentiment: 'positive',
-          draft_reply: 'Chào anh/chị, shop đã ghi nhận yêu cầu ạ.',
+          draft_reply: 'Chào anh/chị, chính sách bảo hành là 12 tháng ạ.',
         },
       });
 
     const result = await gate.process(tenantId, ticket.ticket_id, 'msg-1');
 
-    expect(result.action).toBe('escalated_to_agent');
-    expect(result.draft_reply).toBe('Chào anh/chị, shop đã ghi nhận yêu cầu ạ.');
-    expect(result.assigned_agent_id).toBe('agent-1');
+    expect(result.action).toBe('auto_replied');
+    expect(result.draft_reply).toBe('Chào anh/chị, chính sách bảo hành là 12 tháng ạ.');
+    expect(result.auto_sent_message).toBe('Chào anh/chị, chính sách bảo hành là 12 tháng ạ.');
 
-    // Không bao giờ tự gửi tin ra kênh khách
-    expect(sendReply).not.toHaveBeenCalled();
+    // Trường hợp 1: AI tự động gửi trả lời thẳng cho khách
+    expect(sendReply).toHaveBeenCalledWith(
+      ticket.ticket_id,
+      null,
+      { content: 'Chào anh/chị, chính sách bảo hành là 12 tháng ạ.', is_ai_draft: false },
+      tenantId,
+    );
 
-    // Lưu nháp, giữ ticket mở, không auto_resolve
     const [, changes] = ticketRepo.update.mock.calls[0];
-    expect(changes.ai_draft_reply).toBe('Chào anh/chị, shop đã ghi nhận yêu cầu ạ.');
-    expect(changes.auto_pilot_action).toBe('escalated_to_agent');
-    expect(changes.is_auto_resolved).toBe(false);
-    expect(changes.status).toBeUndefined();
+    expect(changes.ai_draft_reply).toBe('Chào anh/chị, chính sách bảo hành là 12 tháng ạ.');
+    expect(changes.auto_pilot_action).toBe('auto_replied');
+    expect(changes.is_auto_resolved).toBe(true);
 
-    // Phân công tự động sau triage và phát socket theo tenant
-    expect(assignNextAgent).toHaveBeenCalledOnce();
+    expect(assignNextAgent).not.toHaveBeenCalled();
     expect(emitTriageCompleted).toHaveBeenCalledWith(
       expect.objectContaining({ tenant_id: tenantId, ticket_id: ticket.ticket_id }),
     );
@@ -198,13 +200,18 @@ describe('AI Copilot DecisionGateService (Task 6.5)', () => {
       expect.objectContaining({
         tenant_id: tenantId,
         ticket_id: ticket.ticket_id,
-        assigned_agent_id: 'agent-1',
       }),
     );
   });
 
   it('closes the read transaction BEFORE calling Gemini and emits Socket.IO AFTER write commit', async () => {
-    const { gate, tenantId, ticket, manager, kbService, pilot, events } = setup();
+    const { gate, tenantId, ticket, manager, kbService, pilot, events } = setup({
+      pilotResult: {
+        can_auto_resolve: false,
+        is_urgent: true,
+        sentiment: 'frustrated',
+      },
+    });
 
     await gate.process(tenantId, ticket.ticket_id, 'msg-1');
 

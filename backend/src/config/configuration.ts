@@ -1,17 +1,49 @@
 export default () => {
+    const nodeEnv = process.env.NODE_ENV || 'development';
+    const isProduction = nodeEnv === 'production';
     const provider = process.env.LLM_PROVIDER || 'openai';
+
+    const dbPassword = process.env.DB_PASSWORD?.trim();
+    if (isProduction && (!dbPassword || dbPassword === 'postgres')) {
+        throw new Error(
+            'Production bắt buộc cấu hình DB_PASSWORD mạnh (không được để trống hoặc dùng mặc định "postgres").',
+        );
+    }
+
+    const jwtSecret = process.env.JWT_SECRET?.trim();
+    if (isProduction && (!jwtSecret || jwtSecret.length < 16)) {
+        throw new Error(
+            'Production bắt buộc cấu hình JWT_SECRET tối thiểu 16 ký tự.',
+        );
+    }
+
+    const corsAllowedOrigins = (process.env.CORS_ALLOWED_ORIGINS || '')
+        .split(',')
+        .map((origin) => origin.trim().replace(/\/+$/, ''))
+        .filter(Boolean);
+
+    const enableSwagger =
+        process.env.ENABLE_SWAGGER !== undefined
+            ? process.env.ENABLE_SWAGGER === 'true'
+            : !isProduction;
+
     return ({
         port: parseInt(process.env.PORT || '3000', 10),
-        nodeEnv: process.env.NODE_ENV || 'development',
+        nodeEnv,
         apiPrefix: process.env.API_PREFIX || '/api/v1',
-        frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
+        frontendUrl: (process.env.FRONTEND_URL || 'http://localhost:5173').trim().replace(/\/+$/, ''),
+        corsAllowedOrigins,
+        enableSwagger,
+        trustProxy: process.env.TRUST_PROXY !== 'false',
 
         database: {
             host: process.env.DB_HOST || 'localhost',
             port: parseInt(process.env.DB_PORT || '5432', 10),
             username: process.env.DB_USERNAME || 'postgres',
-            password: process.env.DB_PASSWORD || 'postgres',
+            password: dbPassword || 'postgres',
             database: process.env.DB_DATABASE || 'helpdesk_db',
+            ssl: process.env.DB_SSL === 'true',
+            sslRejectUnauthorized: process.env.DB_SSL_REJECT_UNAUTHORIZED === 'true',
             synchronize: process.env.DB_SYNCHRONIZE === 'true',
             logging: process.env.DB_LOGGING === 'true' || false,
         },
@@ -20,10 +52,11 @@ export default () => {
             host: process.env.REDIS_HOST || 'localhost',
             port: parseInt(process.env.REDIS_PORT || '6379', 10),
             password: process.env.REDIS_PASSWORD || undefined,
+            tls: process.env.REDIS_TLS === 'true',
         },
 
         jwt: {
-            secret: process.env.JWT_SECRET,
+            secret: jwtSecret,
             expiresIn: process.env.JWT_EXPIRES_IN || '1h',
         },
 

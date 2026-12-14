@@ -34,8 +34,9 @@ const client = new pg.Client({
     database: process.env.DB_DATABASE || 'helpdesk_db',
 });
 
-// Đội ngũ 4 thành viên chuẩn của đồ án C1SE.92 (Phú, Lộc, Phúc, Đoan)
+// Đội ngũ 4 thành viên chuẩn của đồ án C1SE.92 (Phú, Lộc, Phúc, Đoan) + Chủ hệ thống B2B SaaS
 const STAFF_ACCOUNTS = [
+    { email: 'platform@helpdesk.local', role: 'platform_admin', fullName: 'Chủ hệ thống HelpDesk+' },
     { email: 'admin@example.com', role: 'admin', fullName: 'Võ Ngọc Phú' },
     { email: 'manager@example.com', role: 'manager', fullName: 'Võ Thị Thu Lộc' },
     { email: 'agent@example.com', role: 'agent', fullName: 'Võ Hồng Phúc' },
@@ -152,11 +153,11 @@ try {
         results.push({ email, fullName, role, result: 'CREATED' });
     }
 
-    assert.equal(results.length, 4);
+    assert.equal(results.length, STAFF_ACCOUNTS.length);
 
     await client.query('COMMIT');
     console.table(results);
-    console.log('PASS: 4 tai khoan doi ngu C1SE.92 da san sang');
+    console.log(`PASS: ${results.length} tai khoan (4 thanh vien C1SE.92 + platform_admin) da san sang`);
 } catch (error) {
     await client.query('ROLLBACK');
     throw error;

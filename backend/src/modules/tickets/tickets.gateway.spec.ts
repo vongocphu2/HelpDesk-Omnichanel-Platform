@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { TicketsGateway } from './tickets.gateway.js';
+import { signVisitorToken } from '../integrations/widget-security.util.js';
 
 // ─── Setup ────────────────────────────────────────────────────────────────────
 
@@ -147,24 +148,43 @@ describe('TicketsGateway', () => {
     expect(leaveMock).toHaveBeenCalledWith('ticket:ticket-uuid-004');
   });
 
-  it('scopes Socket.IO inbox rooms and broadcasts by tenant_id when present', async () => {
+  it('scopes Socket.IO rooms by tenant_id for supervisors and isolates agents to user:<id>', async () => {
     const { gateway, authService, toMock, emitMock } = setup();
+    // Admin/Manager vào cả room doanh nghiệp tenant:shop-a lẫn room cá nhân
+    authService.authenticate.mockResolvedValueOnce({
+      user_id: 'admin-shop-a',
+      role: 'admin',
+      tenant_id: 'shop-a',
+    });
+    const adminClient = {
+      id: 'socket-admin',
+      handshake: { auth: { token: 'token-admin' }, query: {}, headers: {} },
+      data: {},
+      join: vi.fn(),
+      disconnect: vi.fn(),
+    };
+    await gateway.handleConnection(adminClient as never);
+    expect(adminClient.join).toHaveBeenCalledWith('tenant:shop-a');
+    expect(adminClient.join).toHaveBeenCalledWith('user:admin-shop-a');
+    expect(adminClient.join).not.toHaveBeenCalledWith('inbox');
+
+    // Agent CHỈ vào room cá nhân user:<id>, KHÔNG vào room tenant:shop-a để tránh lộ ticket của nhân viên khác
     authService.authenticate.mockResolvedValueOnce({
       user_id: 'agent-shop-a',
       role: 'agent',
       tenant_id: 'shop-a',
     });
-    const client = {
+    const agentClient = {
       id: 'socket-a',
       handshake: { auth: { token: 'token-a' }, query: {}, headers: {} },
       data: {},
       join: vi.fn(),
       disconnect: vi.fn(),
     };
-
-    await gateway.handleConnection(client as never);
-    expect(client.join).toHaveBeenCalledWith('tenant:shop-a');
-    expect(client.join).not.toHaveBeenCalledWith('inbox');
+    await gateway.handleConnection(agentClient as never);
+    expect(agentClient.join).toHaveBeenCalledWith('user:agent-shop-a');
+    expect(agentClient.join).not.toHaveBeenCalledWith('tenant:shop-a');
+    expect(agentClient.join).not.toHaveBeenCalledWith('inbox');
 
     gateway.emitTriageCompleted({
       tenant_id: 'shop-a',
@@ -173,8 +193,13 @@ describe('TicketsGateway', () => {
       sentiment_label: 'frustrated',
       urgency_score: 0.9,
       is_urgent_bumped: true,
+      assigned_agent_id: 'agent-shop-a',
     });
-    expect(toMock).toHaveBeenCalledWith(['ticket:ticket-a1', 'tenant:shop-a']);
+    expect(toMock).toHaveBeenCalledWith([
+      'ticket:ticket-a1',
+      'tenant:shop-a',
+      'user:agent-shop-a',
+    ]);
     expect(emitMock).toHaveBeenCalledWith(
       'triage:completed',
       expect.objectContaining({ tenant_id: 'shop-a', ticket_id: 'ticket-a1' }),
@@ -231,7 +256,7 @@ describe('TicketsGateway', () => {
         cb({
           query: vi.fn().mockResolvedValue([]),
           getRepository: vi.fn().mockReturnValue({
-            createQueryBuilder: vi.fn().mockReturnValue(qb),
+            findOne: vi.fn().mockResolvedValue({ ticket_id: 't-1', ticket_code: 'TK-9001' }),
           }),
         }),
       ),
@@ -241,10 +266,17 @@ describe('TicketsGateway', () => {
     const toMock = vi.fn().mockReturnValue({ emit: emitMock });
     gateway.server = { to: toMock } as never;
 
+    const visitorToken = await signVisitorToken({
+      tenant_id: 'shop-a',
+      ticket_id: 't-1',
+      ticket_code: 'TK-9001',
+      customer_id: 'CUST-A01',
+    });
+
     const client = {
       id: 'w-ok',
       handshake: {
-        auth: { siteKey: 'pk_shop_a', ticketCode: 'TK-9001', customerId: 'CUST-A01' },
+        auth: { siteKey: 'pk_shop_a', visitorToken },
         query: {},
         headers: {},
       },
@@ -274,18 +306,41 @@ describe('TicketsGateway', () => {
     expect(toMock).toHaveBeenCalledWith('widget:TK-9001');
   });
 
-  it('chặn nhân viên Shop A vào room ticket của Shop B dù biết ticket_id (kiểm tra qua withTenant)', async () => {
+  it('chặn nhân viên Shop A vào room ticket của Shop B hoặc ticket không được phân công/đồng hỗ trợ', async () => {
     const authService = { authenticate: vi.fn() };
     const findOne = vi
       .fn()
       .mockResolvedValueOnce(null) // ticket thuộc Shop B -> RLS trả null trong Shop A
-      .mockResolvedValueOnce({ ticket_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' });
+      .mockResolvedValueOnce({
+        ticket_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        assigned_agent_id: 'u-other-agent', // ticket của Agent khác, không phải đồng hỗ trợ
+      })
+      .mockResolvedValueOnce({
+        ticket_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        assigned_agent_id: 'u-a', // ticket được phân công chính cho u-a
+      })
+      .mockResolvedValueOnce({
+        ticket_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        assigned_agent_id: 'u-other-agent', // ticket mà u-a là đồng hỗ trợ
+      });
+
+    const txQuery = vi.fn(async (sql: string) => {
+      if (sql.includes('ticket_collaborators')) {
+        // Lần gọi đầu (ticket cccc): không phải collaborator -> []
+        // Lần gọi sau (ticket dddd): có trong ticket_collaborators -> [{ id: 'collab-1' }]
+        const callCount = txQuery.mock.calls.filter((c) =>
+          String(c[0]).includes('ticket_collaborators'),
+        ).length;
+        return callCount >= 2 ? [{ id: 'collab-1' }] : [];
+      }
+      return [];
+    });
 
     const dataSource = {
       query: vi.fn(),
       transaction: vi.fn(async (cb: (m: unknown) => Promise<unknown>) =>
         cb({
-          query: vi.fn().mockResolvedValue([]),
+          query: txQuery,
           getRepository: vi.fn().mockReturnValue({ findOne }),
         }),
       ),
@@ -298,16 +353,32 @@ describe('TicketsGateway', () => {
       join: vi.fn(),
     };
 
+    // 1. Ticket Shop B -> bị chặn
     await gateway.handleJoinTicket(client as never, {
       ticket_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
     });
     expect(client.join).not.toHaveBeenCalled();
 
+    // 2. Ticket cùng Shop A nhưng của nhân viên khác -> bị chặn
+    await gateway.handleJoinTicket(client as never, {
+      ticket_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+    });
+    expect(client.join).not.toHaveBeenCalled();
+
+    // 3. Ticket được phân công chính -> cho phép vào room
     await gateway.handleJoinTicket(client as never, {
       ticket_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
     });
     expect(client.join).toHaveBeenCalledWith(
       'ticket:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    );
+
+    // 4. Ticket được Admin/Manager thêm làm đồng hỗ trợ -> cho phép vào room
+    await gateway.handleJoinTicket(client as never, {
+      ticket_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+    });
+    expect(client.join).toHaveBeenCalledWith(
+      'ticket:dddddddd-dddd-4ddd-8ddd-dddddddddddd',
     );
   });
 

@@ -93,6 +93,6 @@ export function getTicketStatus(status) {
 }
 
 export function getTicketPriorityLabel(priority, isAiBumped = false) {
-  if (isAiBumped) return '🔥 AI Urgent (Priority Bump)';
+  if (isAiBumped) return '🔥 Khẩn cấp (AI)';
   return TICKET_PRIORITY_LABELS[normalizeTicketPriority(priority)] || 'Trung bình';
 }

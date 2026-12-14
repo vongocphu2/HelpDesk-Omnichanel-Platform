@@ -30,6 +30,11 @@ export class DashboardController {
     query: DashboardSummaryQueryDto,
     @Req() request: AuthenticatedRequest,
   ) {
-    return this.dashboardService.getSummary(request.user.tenant_id, query);
+    return request.user.role?.toLowerCase() === 'agent'
+      ? this.dashboardService.getSummary(request.user.tenant_id, query, {
+          userId: request.user.user_id,
+          role: request.user.role,
+        })
+      : this.dashboardService.getSummary(request.user.tenant_id, query);
   }
 }

@@ -33,7 +33,13 @@ export default function WorkspaceSettings({ currentUser }) {
   const isPlatformAdmin = currentUser?.role === "platform_admin";
   const [shops, setShops] = useState([]);
   const [selectedId, setSelectedId] = useState("");
-  const [form, setForm] = useState({ name: "", slug: "" });
+  const [form, setForm] = useState({
+    name: "",
+    slug: "",
+    admin_full_name: "",
+    admin_email: "",
+    admin_password: "",
+  });
   const [creating, setCreating] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -51,9 +57,16 @@ export default function WorkspaceSettings({ currentUser }) {
     setLoading(true);
     setError("");
     try {
-      const data = responseData(await api.get("/tenants"));
-      if (!Array.isArray(data))
-        throw new Error("Phản hồi danh sách Shop không hợp lệ.");
+      const rawData = responseData(await api.get("/tenants"));
+      if (!Array.isArray(rawData))
+        throw new Error("Phản hồi danh sách doanh nghiệp không hợp lệ.");
+      const data = isPlatformAdmin
+        ? rawData.filter(
+            (shop) =>
+              shop.tenant_id !== currentUser?.tenant_id &&
+              shop.slug !== "helpdesk-platform",
+          )
+        : rawData;
       setShops(data);
       setSelectedId((current) =>
         data.some((shop) => shop.tenant_id === current)
@@ -73,7 +86,11 @@ export default function WorkspaceSettings({ currentUser }) {
 
   useEffect(() => {
     if (!selectedShop || creating) return;
-    setForm({ name: selectedShop.name, slug: selectedShop.slug });
+    setForm((prev) => ({
+      ...prev,
+      name: selectedShop.name,
+      slug: selectedShop.slug,
+    }));
   }, [selectedShop, creating]);
 
   const updateShop = (shop) => {
@@ -91,11 +108,17 @@ export default function WorkspaceSettings({ currentUser }) {
 
     try {
       if (creating) {
+        const createPayload = {
+          name: form.name.trim(),
+          slug: form.slug.trim(),
+        };
+        if (form.admin_email.trim() || form.admin_password) {
+          createPayload.admin_full_name = form.admin_full_name.trim() || undefined;
+          createPayload.admin_email = form.admin_email.trim();
+          createPayload.admin_password = form.admin_password;
+        }
         const result = responseData(
-          await api.post("/tenants", {
-            name: form.name.trim(),
-            slug: form.slug.trim(),
-          }),
+          await api.post("/tenants", createPayload),
         );
         if (!result?.tenant || !result?.api_key) {
           throw new Error("Máy chủ không trả đủ thông tin Shop và API key.");
@@ -109,7 +132,9 @@ export default function WorkspaceSettings({ currentUser }) {
         setRevealedApiKey(result.api_key);
         setCreating(false);
         setNotice(
-          "Đã tạo Shop. Sao chép API key ngay; key này chỉ hiển thị một lần.",
+          result.admin_user?.email
+            ? `Đã tạo doanh nghiệp "${result.tenant.name}", khởi tạo 3 kênh mặc định và cấp tài khoản Admin (${result.admin_user.email}). Sao chép API key ngay; key này chỉ hiển thị một lần.`
+            : "Đã tạo doanh nghiệp và khởi tạo 3 kênh mặc định. Sao chép API key ngay; key này chỉ hiển thị một lần.",
         );
       } else if (selectedShop) {
         const shop = responseData(
@@ -255,11 +280,13 @@ export default function WorkspaceSettings({ currentUser }) {
       <section className="settings-card workspace-shop-card">
         <div className="settings-card-heading workspace-shop-heading">
           <div>
-            <h3>{isPlatformAdmin ? "Quản lý Shop" : "Workspace hiện tại"}</h3>
+            <h3>
+              {isPlatformAdmin ? "Quản lý Doanh nghiệp" : "Thông tin doanh nghiệp"}
+            </h3>
             <p>
               {isPlatformAdmin
-                ? "Tạo và quản lý các Shop trên nền tảng."
-                : "Cập nhật thông tin và khóa tích hợp cho Shop của bạn."}
+                ? "Tạo mới, cấu hình và quản lý các doanh nghiệp trên nền tảng."
+                : "Cập nhật thông tin và mã tích hợp cho doanh nghiệp của bạn."}
             </p>
           </div>
           {isPlatformAdmin && !creating && (
@@ -269,11 +296,17 @@ export default function WorkspaceSettings({ currentUser }) {
               onClick={() => {
                 setError("");
                 setNotice("");
-                setForm({ name: "", slug: "" });
+                setForm({
+                  name: "",
+                  slug: "",
+                  admin_full_name: "",
+                  admin_email: "",
+                  admin_password: "",
+                });
                 setCreating(true);
               }}
             >
-              <Plus size={15} /> Tạo Shop
+              <Plus size={15} aria-hidden="true" /> Thêm doanh nghiệp
             </button>
           )}
         </div>
@@ -285,14 +318,16 @@ export default function WorkspaceSettings({ currentUser }) {
         ) : creating ? (
           <form className="workspace-shop-form" onSubmit={saveShop}>
             <label className="settings-field">
-              <span>Tên Shop</span>
+              <span>Tên doanh nghiệp (Shop)</span>
               <input
                 required
                 minLength={2}
                 maxLength={150}
+                placeholder="VD: Thế Giới Di Động"
                 value={form.name}
                 onChange={(event) =>
                   setForm({
+                    ...form,
                     name: event.target.value,
                     slug: makeSlug(event.target.value),
                   })
@@ -300,18 +335,59 @@ export default function WorkspaceSettings({ currentUser }) {
               />
             </label>
             <label className="settings-field">
-              <span>Slug Shop</span>
+              <span>Slug doanh nghiệp</span>
               <input
                 required
                 minLength={2}
                 maxLength={80}
                 pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
+                placeholder="VD: the-gioi-di-dong"
                 value={form.slug}
                 onChange={(event) =>
                   setForm({ ...form, slug: event.target.value.toLowerCase() })
                 }
               />
               <small>Chỉ dùng chữ thường, số và dấu gạch nối.</small>
+            </label>
+            <label className="settings-field">
+              <span>Họ tên Admin đầu tiên của doanh nghiệp</span>
+              <input
+                minLength={2}
+                maxLength={150}
+                placeholder="VD: Quản trị Thế Giới Di Động"
+                value={form.admin_full_name}
+                onChange={(event) =>
+                  setForm({ ...form, admin_full_name: event.target.value })
+                }
+              />
+            </label>
+            <label className="settings-field">
+              <span>Email đăng nhập Admin doanh nghiệp</span>
+              <input
+                type="email"
+                placeholder="VD: admin@tgdd.vn"
+                value={form.admin_email}
+                onChange={(event) =>
+                  setForm({ ...form, admin_email: event.target.value })
+                }
+              />
+              <small>
+                Hệ thống sẽ tự khởi tạo 3 kênh mặc định (Web, Email, Telegram)
+                và cấp quyền Admin cho email này.
+              </small>
+            </label>
+            <label className="settings-field">
+              <span>Mật khẩu ban đầu cho Admin</span>
+              <input
+                type="password"
+                minLength={8}
+                maxLength={72}
+                placeholder="Tối thiểu 8 ký tự (vd: Password123456!)"
+                value={form.admin_password}
+                onChange={(event) =>
+                  setForm({ ...form, admin_password: event.target.value })
+                }
+              />
             </label>
             <footer className="workspace-shop-actions">
               <button
@@ -326,7 +402,8 @@ export default function WorkspaceSettings({ currentUser }) {
                 type="submit"
                 disabled={saving}
               >
-                <Check size={15} /> {saving ? "Đang tạo..." : "Tạo Shop"}
+                <Check size={15} aria-hidden="true" />{" "}
+                {saving ? "Đang tạo..." : "Tạo doanh nghiệp"}
               </button>
             </footer>
           </form>
@@ -336,7 +413,9 @@ export default function WorkspaceSettings({ currentUser }) {
           </p>
         ) : shops.length === 0 ? (
           <p className="workspace-settings-status">
-            Tài khoản chưa có Shop khả dụng.
+            {isPlatformAdmin
+              ? "Chưa có doanh nghiệp khách hàng nào. Bấm \"+ Thêm doanh nghiệp\" ở góc trên để tạo doanh nghiệp đầu tiên."
+              : "Tài khoản chưa có doanh nghiệp khả dụng."}
           </p>
         ) : (
           <>
@@ -377,7 +456,7 @@ export default function WorkspaceSettings({ currentUser }) {
                 </div>
                 <form className="workspace-shop-form" onSubmit={saveShop}>
                   <label className="settings-field">
-                    <span>Tên Shop</span>
+                    <span>Tên doanh nghiệp</span>
                     <input
                       required
                       minLength={2}
@@ -389,7 +468,7 @@ export default function WorkspaceSettings({ currentUser }) {
                     />
                   </label>
                   <label className="settings-field">
-                    <span>Slug Shop</span>
+                    <span>Mã định danh (slug)</span>
                     <input
                       required
                       minLength={2}

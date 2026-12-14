@@ -96,11 +96,48 @@ export class AuthService {
             );
         }
 
-        const shopSlug = dto.shop_slug?.trim().toLowerCase() || DEFAULT_SHOP_SLUG;
-        const tenant = await this.tenants.findOne({
-            where: { slug: shopSlug, status: 'active' },
-            select: { tenant_id: true },
-        });
+        const explicitSlug = dto.shop_slug?.trim().toLowerCase();
+        let tenant: Pick<Tenant, 'tenant_id'> | null = null;
+
+        if (explicitSlug) {
+            tenant = await this.tenants.findOne({
+                where: { slug: explicitSlug, status: 'active' },
+                select: { tenant_id: true },
+            });
+        } else {
+            if (typeof this.dataSource?.query === 'function') {
+                let matchedTenantId: string | null = null;
+                try {
+                    const fnRows: Array<{ tenant_id: string | null }> =
+                        await this.dataSource.query(
+                            `SELECT public.find_active_tenant_by_email($1) AS tenant_id`,
+                            [dto.email],
+                        );
+                    matchedTenantId = fnRows[0]?.tenant_id ?? null;
+                } catch {
+                    const matched: Array<{ tenant_id: string }> =
+                        await this.dataSource.query(
+                            `SELECT t.tenant_id
+                             FROM public.users u
+                             JOIN public.tenants t ON t.tenant_id = u.tenant_id
+                             WHERE LOWER(u.email) = LOWER($1)
+                               AND t.status = 'active'
+                             LIMIT 1`,
+                            [dto.email],
+                        );
+                    matchedTenantId = matched[0]?.tenant_id ?? null;
+                }
+                if (matchedTenantId) {
+                    tenant = { tenant_id: matchedTenantId };
+                }
+            }
+            if (!tenant) {
+                tenant = await this.tenants.findOne({
+                    where: { slug: DEFAULT_SHOP_SLUG, status: 'active' },
+                    select: { tenant_id: true },
+                });
+            }
+        }
 
         if (!tenant) {
             throw new UnauthorizedException(

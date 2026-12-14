@@ -54,9 +54,10 @@ function setup(channelType = 'web') {
     sendEmail: vi.fn().mockResolvedValue(undefined),
   };
 
-  // TelegramService.sendTelegramMessage — mock để không gọi Telegram API thật
+  // TelegramService — mock để không gọi Telegram API thật
   const telegramService = {
     sendTelegramMessage: vi.fn().mockResolvedValue(undefined),
+    sendTelegramPhoto: vi.fn().mockResolvedValue(undefined),
   };
 
   const config = {
@@ -245,6 +246,122 @@ describe('OutboundDispatcherService.sendReply', () => {
       }),
     );
     expect(result.delivered).toBe(true);
+  });
+
+  it('routes reply to last_active_channel when customer switched from web to telegram', async () => {
+    const { service, ticketRepo, telegramService } = setup('web');
+    ticketRepo.findOne.mockResolvedValue(
+      makeTicket('web', {
+        last_active_channel: 'telegram',
+        customer: {
+          email: 'khach@example.com',
+          telegram_chat_id: '987654321',
+        },
+      }),
+    );
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: 'Chào bạn, CSKH phản hồi về Telegram nhé!' },
+    );
+
+    expect(result.channel).toBe('telegram');
+    expect(result.delivered).toBe(true);
+    expect(telegramService.sendTelegramMessage).toHaveBeenCalledWith(
+      'fake-token',
+      987654321,
+      expect.stringContaining('Chào bạn, CSKH phản hồi về Telegram nhé!'),
+    );
+  });
+
+  it('respects explicit reply_channel override from agent in Unified Inbox', async () => {
+    const { service, ticketRepo, emailService } = setup('web');
+    ticketRepo.findOne.mockResolvedValue(
+      makeTicket('web', {
+        last_active_channel: 'telegram',
+        customer: {
+          email: 'khach@example.com',
+          telegram_chat_id: '987654321',
+        },
+      }),
+    );
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: 'Gửi biên lai qua Email cho bạn', reply_channel: 'email' },
+    );
+
+    expect(result.channel).toBe('email');
+    expect(result.delivered).toBe(true);
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'khach@example.com',
+      expect.stringContaining('TK-0002'),
+      'Gửi biên lai qua Email cho bạn',
+    );
+  });
+
+  it('sends image attachment to Telegram via sendTelegramPhoto and broadcasts attachments via WebSocket', async () => {
+    const { service, telegramService, gateway } = setup('telegram');
+    const pngDataUri =
+      'data:image/png;base64,' +
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).toString(
+        'base64',
+      );
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: '', attachment_url: pngDataUri },
+    );
+
+    expect(result.delivered).toBe(true);
+    expect(result.attachments).toBe(pngDataUri);
+    expect(gateway.emitNewMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        attachments: pngDataUri,
+        content: 'Nhân viên CSKH đã gửi hình ảnh đính kèm.',
+      }),
+    );
+    expect(telegramService.sendTelegramPhoto).toHaveBeenCalledWith(
+      'fake-token',
+      123456789,
+      pngDataUri,
+      expect.stringContaining('TK-0002'),
+      undefined,
+    );
+    expect(telegramService.sendTelegramMessage).not.toHaveBeenCalled();
+  });
+
+  it('sends image attachment to Email SMTP as binary attachment', async () => {
+    const { service, emailService } = setup('email');
+    const pngDataUri =
+      'data:image/png;base64,' +
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]).toString(
+        'base64',
+      );
+
+    const result = await service.sendReply(
+      'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      'agent-uuid',
+      { content: 'Gửi bạn ảnh hóa đơn', attachment_url: pngDataUri },
+    );
+
+    expect(result.delivered).toBe(true);
+    expect(emailService.sendEmail).toHaveBeenCalledWith(
+      'khach@example.com',
+      expect.stringContaining('TK-0002'),
+      'Gửi bạn ảnh hóa đơn',
+      undefined,
+      undefined,
+      expect.arrayContaining([
+        expect.objectContaining({
+          filename: 'tk-0002-attachment.png',
+          contentType: 'image/png',
+        }),
+      ]),
+    );
   });
 
 });

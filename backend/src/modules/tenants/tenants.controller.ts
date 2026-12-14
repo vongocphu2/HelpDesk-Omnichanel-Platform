@@ -12,7 +12,17 @@ import {
   Post,
   Req,
   UseGuards,
+  ValidationPipe,
 } from '@nestjs/common';
+import { Transform } from 'class-transformer';
+import {
+  IsEmail,
+  IsIn,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -25,6 +35,41 @@ import { RolesGuard } from '../auth/roles.guard.js';
 import { CreateTenantDto } from './dto/create-tenant.dto.js';
 import { UpdateTenantDto } from './dto/update-tenant.dto.js';
 import { TenantsService } from './tenants.service.js';
+
+const TENANT_STAFF_ROLES = ['admin', 'manager', 'agent'] as const;
+
+class CreateStaffDto {
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(2)
+  @MaxLength(150)
+  full_name!: string;
+
+  @Transform(({ value }) =>
+    typeof value === 'string' ? value.trim().toLowerCase() : value,
+  )
+  @IsEmail()
+  @MaxLength(255)
+  email!: string;
+
+  @IsString()
+  @MinLength(8)
+  @MaxLength(72)
+  password!: string;
+
+  @IsIn(TENANT_STAFF_ROLES)
+  role!: (typeof TENANT_STAFF_ROLES)[number];
+}
+
+class UpdateStaffDto {
+  @IsOptional()
+  @IsIn(TENANT_STAFF_ROLES)
+  role?: (typeof TENANT_STAFF_ROLES)[number];
+
+  @IsOptional()
+  @IsIn(['active', 'inactive'])
+  status?: 'active' | 'inactive';
+}
 
 @ApiTags('Tenants')
 @ApiBearerAuth()
@@ -55,6 +100,56 @@ export class TenantsController {
     return {
       statusCode: HttpStatus.CREATED,
       data: await this.tenants.create(dto),
+    };
+  }
+
+  @Get('overview')
+  @Roles('platform_admin')
+  @ApiOperation({ summary: 'Tổng quan vận hành toàn nền tảng (chỉ số đếm, không lộ nội dung chat)' })
+  async overview() {
+    return {
+      statusCode: HttpStatus.OK,
+      data: await this.tenants.getPlatformOverview(),
+    };
+  }
+
+  @Get('staff')
+  @Roles('admin', 'manager')
+  @ApiOperation({ summary: 'Danh sách nhân sự trong doanh nghiệp hiện tại' })
+  async listStaff(@Req() req: AuthenticatedRequest) {
+    return {
+      statusCode: HttpStatus.OK,
+      data: await this.tenants.listStaff(req.user.tenant_id),
+    };
+  }
+
+  @Post('staff')
+  @Roles('admin')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Admin doanh nghiệp tạo nhân viên (Manager / Agent / Admin)' })
+  async createStaff(
+    @Req() req: AuthenticatedRequest,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: CreateStaffDto,
+  ) {
+    return {
+      statusCode: HttpStatus.CREATED,
+      data: await this.tenants.createStaff(req.user.tenant_id, dto),
+    };
+  }
+
+  @Patch('staff/:userId')
+  @Roles('admin')
+  @ApiOperation({ summary: 'Admin doanh nghiệp đổi vai trò hoặc khóa/mở khóa nhân viên' })
+  async updateStaff(
+    @Req() req: AuthenticatedRequest,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: UpdateStaffDto,
+  ) {
+    return {
+      statusCode: HttpStatus.OK,
+      data: await this.tenants.updateStaff(req.user, userId, dto),
     };
   }
 

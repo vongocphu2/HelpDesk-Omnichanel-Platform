@@ -1,0 +1,330 @@
+import { useEffect, useState } from "react";
+import {
+  AlertTriangle,
+  Building2,
+  Cpu,
+  Database,
+  Lock,
+  MessageSquareText,
+  Plus,
+  RefreshCw,
+  Server,
+  Settings,
+  Unlock,
+  Users,
+} from "lucide-react";
+import api from "./services/api.js";
+import {
+  EmptyState,
+  FeedbackBanner,
+  StatCard,
+  StatusBadge,
+} from "./components/ui/Primitives.jsx";
+
+function unwrap(response) {
+  return response?.data?.data ?? response?.data ?? response;
+}
+
+function errorMessage(error) {
+  const message = error?.response?.data?.message ?? error?.message;
+  return Array.isArray(message) ? message.join(". ") : message;
+}
+
+export default function PlatformOverview({ currentUser, onOpenTenants }) {
+  const [overview, setOverview] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [busyId, setBusyId] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const loadOverview = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const data = unwrap(await api.get("/tenants/overview"));
+      setOverview(data);
+    } catch (err) {
+      setError(errorMessage(err) || "Không tải được tổng quan nền tảng.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadOverview();
+  }, []);
+
+  const toggleTenantStatus = async (tenant) => {
+    if (busyId) return;
+    const nextStatus = tenant.status === "active" ? "inactive" : "active";
+    if (
+      nextStatus === "inactive" &&
+      !window.confirm(
+        `Khóa doanh nghiệp "${tenant.name}"? Mọi tài khoản và mã tích hợp của doanh nghiệp này sẽ bị tạm ngừng ngay lập tức.`,
+      )
+    ) {
+      return;
+    }
+    setBusyId(tenant.tenant_id);
+    setError("");
+    setNotice("");
+    try {
+      await api.patch(`/tenants/${tenant.tenant_id}`, { status: nextStatus });
+      setNotice(
+        nextStatus === "inactive"
+          ? `Đã khóa doanh nghiệp "${tenant.name}".`
+          : `Đã mở khóa doanh nghiệp "${tenant.name}".`,
+      );
+      await loadOverview();
+    } catch (err) {
+      setError(errorMessage(err) || "Không thể cập nhật trạng thái doanh nghiệp.");
+    } finally {
+      setBusyId("");
+    }
+  };
+
+  const allTenants = overview?.tenants ?? [];
+  // Loại bỏ không gian gốc của chủ nền tảng — chỉ hiển thị & thống kê các doanh nghiệp khách hàng B2B
+  const tenants = allTenants.filter(
+    (t) =>
+      t.tenant_id !== currentUser?.tenant_id &&
+      t.slug !== "helpdesk-platform",
+  );
+  const summary = overview
+    ? {
+        total_tenants: tenants.length,
+        active_tenants: tenants.filter((t) => t.status === "active").length,
+        inactive_tenants: tenants.filter((t) => t.status !== "active").length,
+        total_staff: tenants.reduce((sum, t) => sum + (t.staff_count ?? 0), 0),
+        total_tickets: tenants.reduce(
+          (sum, t) => sum + (t.ticket_count ?? 0),
+          0,
+        ),
+        unresolved_tickets: tenants.reduce(
+          (sum, t) => sum + (t.unresolved_count ?? 0),
+          0,
+        ),
+        urgent_tickets: tenants.reduce(
+          (sum, t) => sum + (t.urgent_count ?? 0),
+          0,
+        ),
+      }
+    : null;
+  const infra = overview?.infrastructure;
+
+  return (
+    <div className="dashboard-content">
+      <div className="hd-platform-header">
+        <div>
+          <h1 className="hd-platform-title">Tổng quan nền tảng</h1>
+          <p className="hd-platform-lead">
+            Theo dõi hoạt động các doanh nghiệp và trạng thái hệ thống (chỉ hiển
+            thị số liệu tổng hợp, không truy cập nội dung hội thoại).
+          </p>
+        </div>
+        <div className="hd-platform-actions">
+          <button
+            type="button"
+            className="workspace-secondary-button"
+            onClick={() => void loadOverview()}
+            disabled={loading}
+          >
+            <RefreshCw size={15} aria-hidden="true" /> Làm mới
+          </button>
+          <button
+            type="button"
+            className="primary-button"
+            onClick={onOpenTenants}
+          >
+            <Plus size={17} aria-hidden="true" /> Thêm doanh nghiệp
+          </button>
+        </div>
+      </div>
+
+      <FeedbackBanner tone="success">{notice}</FeedbackBanner>
+      <FeedbackBanner tone="danger">{error}</FeedbackBanner>
+
+      <section className="hd-stat-grid" aria-label="Chỉ số toàn nền tảng">
+        <StatCard
+          label="Doanh nghiệp hoạt động"
+          value={
+            summary ? `${summary.active_tenants}/${summary.total_tenants}` : "—"
+          }
+          caption={
+            !summary || summary.total_tenants === 0
+              ? "Chưa có doanh nghiệp khách hàng nào"
+              : summary.inactive_tenants
+                ? `${summary.inactive_tenants} doanh nghiệp đang tạm khóa`
+                : "Tất cả doanh nghiệp đang hoạt động"
+          }
+          icon={Building2}
+        />
+        <StatCard
+          label="Tổng nhân sự CSKH"
+          value={summary?.total_staff}
+          caption="Quản trị, quản lý & nhân viên CSKH"
+          icon={Users}
+        />
+        <StatCard
+          label="Tổng yêu cầu hỗ trợ"
+          value={summary?.total_tickets}
+          caption={
+            summary
+              ? `${summary.unresolved_tickets} yêu cầu chưa xử lý`
+              : "Đang tải dữ liệu..."
+          }
+          icon={MessageSquareText}
+        />
+        <StatCard
+          label="Khẩn cấp đang mở"
+          value={summary?.urgent_tickets}
+          caption="Ưu tiên cao & AI cảnh báo khẩn"
+          icon={AlertTriangle}
+        />
+      </section>
+
+      {infra && (
+        <section className="hd-infra-strip" aria-label="Trạng thái hạ tầng">
+          <div className="hd-infra-item">
+            <Database size={16} aria-hidden="true" />
+            <strong>Cơ sở dữ liệu PostgreSQL:</strong>
+            <StatusBadge
+              tone={infra.database?.status === "connected" ? "success" : "danger"}
+              dot
+            >
+              {infra.database?.status === "connected"
+                ? `Kết nối (${infra.database.latency_ms}ms)`
+                : "Mất kết nối"}
+            </StatusBadge>
+          </div>
+          <div className="hd-infra-item">
+            <Server size={16} aria-hidden="true" />
+            <strong>Hàng đợi Redis:</strong>
+            <StatusBadge tone="neutral">
+              {infra.redis_configured
+                ? "Đã cấu hình (chưa đo độ trễ)"
+                : "Cấu hình mặc định"}
+            </StatusBadge>
+          </div>
+          <div className="hd-infra-item">
+            <Cpu size={16} aria-hidden="true" />
+            <strong>Mô hình AI:</strong>
+            <StatusBadge tone="neutral">{infra.ai_model}</StatusBadge>
+          </div>
+        </section>
+      )}
+
+      <section className="hd-platform-panel" aria-label="Danh sách doanh nghiệp">
+        <div className="hd-panel-header">
+          <div>
+            <h2 className="hd-panel-title">Danh sách doanh nghiệp</h2>
+            <p className="hd-panel-subtitle">
+              Quản lý trạng thái hoạt động, nhân sự, kênh và số lượng yêu cầu
+              của từng doanh nghiệp.
+            </p>
+          </div>
+        </div>
+
+        {loading && !overview ? (
+          <EmptyState live>Đang tải danh sách doanh nghiệp...</EmptyState>
+        ) : tenants.length === 0 ? (
+          <EmptyState>
+            Chưa có doanh nghiệp khách hàng nào trên nền tảng. Bấm{" "}
+            <strong>+ Thêm doanh nghiệp</strong> để khởi tạo doanh nghiệp đầu
+            tiên.
+          </EmptyState>
+        ) : (
+          <div className="hd-table-scroll">
+            <table className="hd-data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Doanh nghiệp</th>
+                  <th scope="col" className="hd-col-status">
+                    Trạng thái
+                  </th>
+                  <th scope="col" className="hd-col-num">
+                    Nhân sự
+                  </th>
+                  <th scope="col" className="hd-col-num">
+                    Kênh
+                  </th>
+                  <th scope="col" className="hd-col-num">
+                    Yêu cầu (Chưa xử lý / Tổng)
+                  </th>
+                  <th scope="col" className="hd-col-num">
+                    Khẩn cấp
+                  </th>
+                  <th scope="col" className="hd-col-actions">
+                    Thao tác
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {tenants.map((t) => {
+                  const isActive = t.status === "active";
+                  return (
+                    <tr key={t.tenant_id}>
+                      <td>
+                        <strong>{t.name}</strong>
+                        <div className="hd-tenant-meta">
+                          mã định danh: <code>{t.slug}</code>
+                        </div>
+                      </td>
+                      <td className="hd-col-status">
+                        <StatusBadge tone={isActive ? "success" : "danger"} dot>
+                          {isActive ? "Đang hoạt động" : "Tạm khóa"}
+                        </StatusBadge>
+                      </td>
+                      <td className="hd-col-num">{t.staff_count}</td>
+                      <td className="hd-col-num">{t.channel_count}</td>
+                      <td className="hd-col-num">
+                        <strong>{t.unresolved_count}</strong> / {t.ticket_count}
+                      </td>
+                      <td className="hd-col-num">
+                        <span
+                          className={
+                            t.urgent_count > 0 ? "hd-urgent-value" : undefined
+                          }
+                        >
+                          {t.urgent_count}
+                        </span>
+                      </td>
+                      <td className="hd-col-actions">
+                        <div className="hd-row-actions">
+                          <button
+                            type="button"
+                            className="workspace-secondary-button"
+                            onClick={onOpenTenants}
+                            title="Mở cài đặt doanh nghiệp và mã tích hợp"
+                          >
+                            <Settings size={14} aria-hidden="true" /> Cấu hình &amp; Mã tích hợp
+                          </button>
+                          <button
+                            type="button"
+                            className="workspace-secondary-button"
+                            disabled={busyId === t.tenant_id}
+                            onClick={() => void toggleTenantStatus(t)}
+                          >
+                            {isActive ? (
+                              <>
+                                <Lock size={14} aria-hidden="true" /> Khóa
+                              </>
+                            ) : (
+                              <>
+                                <Unlock size={14} aria-hidden="true" /> Mở khóa
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
