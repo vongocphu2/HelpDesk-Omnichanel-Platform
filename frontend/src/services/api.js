@@ -1,7 +1,30 @@
 import axios from 'axios';
 
+export function resolveApiBaseUrl(raw = import.meta.env.VITE_API_URL) {
+  const cleaned = String(raw || 'http://localhost:3000/api/v1')
+    .trim()
+    .replace(/\/+$/, '');
+  if (/\/api\/v\d+$/i.test(cleaned)) {
+    return cleaned;
+  }
+  return `${cleaned}/api/v1`;
+}
+
+export function resolveApiOrigin(raw = import.meta.env.VITE_API_URL) {
+  const baseUrl = resolveApiBaseUrl(raw);
+  try {
+    const fallbackOrigin =
+      typeof window !== 'undefined' && window.location?.origin
+        ? window.location.origin
+        : 'http://localhost:3000';
+    return new URL(baseUrl, fallbackOrigin).origin;
+  } catch {
+    return baseUrl.replace(/\/api(?:\/v\d+)?$/i, '');
+  }
+}
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || 'http://localhost:3000/api/v1',
+  baseURL: resolveApiBaseUrl(),
   timeout: 15000,
   headers: {
     'Content-Type': 'application/json',

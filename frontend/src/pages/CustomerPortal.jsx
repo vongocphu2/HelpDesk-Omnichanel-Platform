@@ -59,10 +59,10 @@ export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
     setSubmitError("");
     setErrors((prev) => ({ ...prev, file: "" }));
 
-    if (selected && !["image/png", "image/jpeg", "application/pdf"].includes(selected.type)) {
+    if (selected && !["image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"].includes(selected.type)) {
       setErrors((prev) => ({
         ...prev,
-        file: "Chỉ hỗ trợ PNG, JPG hoặc PDF trong bản demo.",
+        file: "Chỉ hỗ trợ PNG, JPG, WEBP, GIF hoặc PDF.",
       }));
       setFile(null);
     } else if (selected && selected.size > 5 * 1024 * 1024) {
@@ -129,7 +129,7 @@ export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
   };
 
   const inputClass =
-    "w-full rounded-xl border border-[#E4EAE6] px-4 py-3 outline-none focus:border-[#047857] focus:ring-2 focus:ring-emerald-100 bg-white text-slate-800 transition-colors";
+    "w-full rounded-xl border border-[#E4EAE6] px-4 py-3 text-sm outline-none focus:border-[#047857] focus:ring-2 focus:ring-emerald-100 bg-white text-slate-800 transition-colors";
 
   const ErrorText = ({ field }) =>
     errors[field] ? (
@@ -147,19 +147,18 @@ export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
       }
     >
       {!embedded && (
-        <header className="mx-auto mb-8 flex max-w-3xl items-center justify-between border-b border-[#E4EAE6] pb-4">
+        <header className="mx-auto mb-8 flex max-w-3xl flex-wrap items-center justify-between gap-3 border-b border-[#E4EAE6] pb-4">
         <a
           href="/"
-          className="brand"
-          style={{ textDecoration: "none" }}
-          title="Quay lại giao diện HelpDesk"
+          className="brand no-underline"
+          title="Quay lại giao diện HelpDesk+"
         >
           <span className="brand-mark">
-            <Headset size={21} />
+            <Headset size={21} aria-hidden="true" />
           </span>
           <span>
-            HelpDesk
-            <small>SUPPORT PLATFORM</small>
+            HelpDesk+
+            <small>HỆ THỐNG CSKH ĐA KÊNH</small>
           </span>
         </a>
         <a
@@ -206,14 +205,14 @@ export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
           </div>
         ) : (
           <>
-            <div className="mb-6 border-b border-[#F0F2F0] pb-4">
-              <span className="inline-block rounded-md bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-[#047857] border border-emerald-200">
-                Web Portal · Tiếp nhận trực tuyến
+            <div className="mb-6 border-b border-[#F0F2F0] pb-5">
+              <span className="inline-block rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-[#047857] border border-emerald-200">
+                Cổng hỗ trợ · Tiếp nhận trực tuyến
               </span>
-              <h2 className="mt-2 text-2xl font-bold text-[#1E2D26]">
+              <h2 className="mt-3 mb-1.5 text-2xl font-bold text-[#1E2D26]">
                 Gửi yêu cầu hỗ trợ kỹ thuật
               </h2>
-              <p className="mt-1 text-sm text-gray-500">
+              <p className="text-sm text-gray-500">
                 Vui lòng điền thông tin chi tiết để chúng tôi phân công nhân viên hỗ trợ bạn nhanh nhất.
               </p>
             </div>
@@ -270,8 +269,8 @@ export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
                   </label>
                   <input
                     id="channel"
-                    className="w-full rounded-xl border border-[#E4EAE6] bg-gray-50 px-4 py-3 text-slate-500 text-sm font-medium outline-none cursor-not-allowed"
-                    value="Web Portal (Web Form)"
+                    className="w-full rounded-xl border border-[#E4EAE6] bg-gray-50 px-4 py-3 text-slate-600 text-sm font-medium outline-none cursor-not-allowed"
+                    value="Cổng hỗ trợ trực tuyến"
                     readOnly
                   />
                 </div>
@@ -310,20 +309,40 @@ export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
                 <label htmlFor="attachment" className="mb-1.5 block text-xs font-bold text-[#344039]">
                   Tệp đính kèm (Ảnh chụp màn hình, sao kê hoặc tài liệu)
                 </label>
-                <input
-                  id="attachment"
-                  type="file"
-                  accept=".png,.jpg,.jpeg,.pdf"
-                  onChange={handleFile}
-                  disabled={loading}
-                  className="block w-full rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3 text-xs text-slate-600 file:mr-4 file:rounded-lg file:border-0 file:bg-emerald-50 file:px-4 file:py-2 file:text-xs file:font-semibold file:text-[#047857] hover:file:bg-emerald-100 cursor-pointer"
-                />
+                <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-4 py-3 text-sm text-slate-700 focus-within:border-[#047857] focus-within:ring-2 focus-within:ring-emerald-100">
+                  <input
+                    id="attachment"
+                    type="file"
+                    accept=".png,.jpg,.jpeg,.webp,.gif,.pdf"
+                    onChange={handleFile}
+                    disabled={loading}
+                    className="sr-only"
+                  />
+                  <label
+                    htmlFor="attachment"
+                    className="inline-flex cursor-pointer items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-sm font-semibold text-[#047857] hover:bg-emerald-100 transition-colors"
+                  >
+                    Chọn tệp
+                  </label>
+                  <span className="min-w-0 flex-1 truncate text-sm text-slate-600">
+                    {file
+                      ? `${file.name} (${(file.size / 1024).toFixed(1)} KB)`
+                      : "Chưa chọn tệp nào"}
+                  </span>
+                  {file && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFile(null);
+                        setErrors((prev) => ({ ...prev, file: "" }));
+                      }}
+                      className="rounded-md px-2 py-1 text-xs font-semibold text-slate-500 hover:bg-slate-200 hover:text-slate-700 transition-colors"
+                    >
+                      Bỏ chọn
+                    </button>
+                  )}
+                </div>
                 <p className="mt-2 text-xs text-slate-500">Hỗ trợ PNG, JPG hoặc PDF. Dung lượng tối đa 5 MB.</p>
-                {file && (
-                  <p className="mt-2 text-xs text-emerald-700 font-medium">
-                    ✓ Đã đính kèm: {file.name} ({(file.size / 1024).toFixed(1)} KB)
-                  </p>
-                )}
                 <ErrorText field="file" />
               </div>
 
@@ -338,7 +357,7 @@ export default function CustomerPortal({ onSubmitTicket, embedded = false }) {
                 disabled={loading}
                 className="w-full rounded-xl bg-[#047857] px-6 py-3.5 text-sm font-bold text-white shadow-md hover:bg-[#065F46] disabled:opacity-50 transition cursor-pointer"
               >
-                {loading ? "Đang xử lý gửi yêu cầu..." : "Gửi yêu cầu hỗ trợ (Submit Ticket) →"}
+                {loading ? "Đang xử lý gửi yêu cầu..." : "Gửi yêu cầu hỗ trợ →"}
               </button>
             </form>
           </>

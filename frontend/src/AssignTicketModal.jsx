@@ -1,11 +1,33 @@
 import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { UserPlus, X } from "lucide-react";
 import { ticketService } from "./services/ticket.service.js";
+
+function normalizeCollaborators(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  return rawList
+    .map((item) => {
+      const u = item?.user || item;
+      const userId = item?.user_id || u?.user_id || "";
+      if (!userId) return null;
+      return {
+        user_id: userId,
+        full_name: u?.full_name || item?.full_name || "Nhân viên",
+        email: u?.email || item?.email || "",
+      };
+    })
+    .filter(Boolean);
+}
 
 export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
   const [agents, setAgents] = useState([]);
   const [mode, setMode] = useState("manual");
   const [agentId, setAgentId] = useState("");
+  const [collaborators, setCollaborators] = useState(() =>
+    normalizeCollaborators(ticket?.collaborators),
+  );
+  const [collabAgentId, setCollabAgentId] = useState("");
+  const [collabBusy, setCollabBusy] = useState(false);
+  const [collabNotice, setCollabNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -19,6 +41,10 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
   const isAlreadyAssigned = Boolean(currentAssigneeId || currentAssigneeName);
 
   useEffect(() => {
+    setCollaborators(normalizeCollaborators(ticket?.collaborators));
+  }, [ticket?.collaborators]);
+
+  useEffect(() => {
     let active = true;
     const previousFocus = document.activeElement;
     dialogRef.current?.focus();
@@ -28,7 +54,6 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
         if (!active) return;
         const list = Array.isArray(items) ? items : [];
         setAgents(list);
-        // Ưu tiên chọn sẵn Agent khác với người đang phụ trách để đổi nhanh 1-click
         const anotherAgent = list.find(
           (a) =>
             a.user_id !== currentAssigneeId &&
@@ -54,9 +79,20 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
     };
   }, [currentAssigneeId, currentAssigneeName]);
 
+  const collaboratorIdSet = new Set(collaborators.map((c) => c.user_id));
+  const availableForCollab = agents.filter(
+    (a) => a.user_id !== currentAssigneeId && !collaboratorIdSet.has(a.user_id),
+  );
+
+  useEffect(() => {
+    if (!collabAgentId || !availableForCollab.some((a) => a.user_id === collabAgentId)) {
+      setCollabAgentId(availableForCollab[0]?.user_id || "");
+    }
+  }, [agents, collaborators, currentAssigneeId, collabAgentId]);
+
   const submit = async (event) => {
     event.preventDefault();
-    if (saving || loading || (mode === "manual" && !agentId)) return;
+    if (saving || loading || collabBusy || (mode === "manual" && !agentId)) return;
     setSaving(true);
     setError("");
     try {
@@ -78,8 +114,50 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
     }
   };
 
+  const handleAddCollaborator = async () => {
+    if (!collabAgentId || collabBusy || saving) return;
+    setCollabBusy(true);
+    setError("");
+    setCollabNotice("");
+    try {
+      const updated = await ticketService.addCollaborator(ticket.id, collabAgentId);
+      const payload = updated?.data || updated;
+      setCollaborators(normalizeCollaborators(payload?.collaborators));
+      setCollabNotice("Đã thêm nhân viên đồng hỗ trợ.");
+      onAssigned(updated);
+    } catch (failure) {
+      const message =
+        failure.response?.data?.message ||
+        "Không thể thêm nhân viên đồng hỗ trợ.";
+      setError(Array.isArray(message) ? message.join(". ") : message);
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
+  const handleRemoveCollaborator = async (userId) => {
+    if (!userId || collabBusy || saving) return;
+    setCollabBusy(true);
+    setError("");
+    setCollabNotice("");
+    try {
+      const updated = await ticketService.removeCollaborator(ticket.id, userId);
+      const payload = updated?.data || updated;
+      setCollaborators(normalizeCollaborators(payload?.collaborators));
+      setCollabNotice("Đã gỡ nhân viên đồng hỗ trợ.");
+      onAssigned(updated);
+    } catch (failure) {
+      const message =
+        failure.response?.data?.message ||
+        "Không thể gỡ nhân viên đồng hỗ trợ.";
+      setError(Array.isArray(message) ? message.join(". ") : message);
+    } finally {
+      setCollabBusy(false);
+    }
+  };
+
   const onKeyDown = (event) => {
-    if (event.key === "Escape" && !saving) onClose();
+    if (event.key === "Escape" && !saving && !collabBusy) onClose();
     if (event.key !== "Tab") return;
     const fields = [
       ...dialogRef.current.querySelectorAll(
@@ -105,7 +183,7 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
     <div
       className="ticket-dialog-backdrop"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !saving) {
+        if (event.target === event.currentTarget && !saving && !collabBusy) {
           onClose();
         }
       }}
@@ -122,13 +200,13 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
         <header className="ticket-dialog-header">
           <div>
             <span className="ticket-dialog-eyebrow">ĐIỀU PHỐI YÊU CẦU HỖ TRỢ</span>
-            <h2 id="assign-ticket-title">Phân công {ticket.id}</h2>
+            <h2 id="assign-ticket-title">Phân công &amp; Đồng hỗ trợ {ticket.id}</h2>
           </div>
           <button
             type="button"
             className="ticket-dialog-close"
             aria-label="Đóng cửa sổ phân công"
-            disabled={saving}
+            disabled={saving || collabBusy}
             onClick={onClose}
           >
             <X size={18} />
@@ -136,11 +214,11 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
         </header>
         <form className="ticket-dialog-form" onSubmit={submit}>
           <div className="assign-current-status">
-            <span>Đang phụ trách hiện tại:</span>
+            <span>Phụ trách chính hiện tại:</span>
             <strong>{currentAssigneeName || "Chưa phân công"}</strong>
           </div>
-          <fieldset className="assignment-modes" disabled={loading || saving}>
-            <legend>Chế độ phân công</legend>
+          <fieldset className="assignment-modes" disabled={loading || saving || collabBusy}>
+            <legend>Chế độ phân công chính</legend>
             <label>
               <input
                 type="radio"
@@ -164,12 +242,12 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
           </fieldset>
           {mode === "manual" && (
             <label>
-              Agent phụ trách
+              Agent phụ trách chính
               <select
                 aria-label="Chọn Agent phụ trách"
                 value={agentId}
                 onChange={(event) => setAgentId(event.target.value)}
-                disabled={loading || saving}
+                disabled={loading || saving || collabBusy}
               >
                 <option value="">-- Chọn Agent --</option>
                 {agents.map((agent) => {
@@ -199,6 +277,120 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
                 : "🔄 Hệ thống sẽ tự động chọn Agent tiếp theo cho ticket chưa phân công."}
             </p>
           )}
+
+          {/* Mục thêm / gỡ nhân viên đồng hỗ trợ */}
+          <div
+            style={{
+              borderTop: "1px solid var(--border, #e2e8f0)",
+              paddingTop: "12px",
+              marginTop: "4px",
+              display: "grid",
+              gap: "10px",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ fontSize: "13px" }}>
+                Nhân viên đồng hỗ trợ ({collaborators.length})
+              </strong>
+              <span style={{ fontSize: "12px", color: "var(--muted, #64748b)" }}>
+                Cùng xem &amp; phản hồi khách hàng này
+              </span>
+            </div>
+
+            {collaborators.length > 0 ? (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: "6px" }}>
+                {collaborators.map((collab) => (
+                  <span
+                    key={collab.user_id}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      padding: "4px 10px",
+                      borderRadius: "999px",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      background: "#ecfdf5",
+                      color: "#065f46",
+                      border: "1px solid #a7f3d0",
+                    }}
+                  >
+                    <span>{collab.full_name}</span>
+                    <button
+                      type="button"
+                      aria-label={`Gỡ đồng hỗ trợ ${collab.full_name}`}
+                      disabled={collabBusy || saving}
+                      onClick={() => handleRemoveCollaborator(collab.user_id)}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: "#047857",
+                        cursor: "pointer",
+                        padding: 0,
+                        display: "inline-flex",
+                        alignItems: "center",
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p style={{ fontSize: "12.5px", color: "var(--muted, #64748b)", margin: 0 }}>
+                Chưa có nhân viên đồng hỗ trợ. Chỉ người phụ trách chính và Quản lý/Admin xem được yêu cầu này.
+              </p>
+            )}
+
+            {!loading && availableForCollab.length > 0 && (
+              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <select
+                  aria-label="Chọn nhân viên đồng hỗ trợ"
+                  value={collabAgentId}
+                  onChange={(e) => setCollabAgentId(e.target.value)}
+                  disabled={collabBusy || saving}
+                  style={{ flex: 1 }}
+                >
+                  {availableForCollab.map((agent) => (
+                    <option key={agent.user_id} value={agent.user_id}>
+                      {agent.full_name}
+                      {agent.email ? ` (${agent.email})` : ""}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={!collabAgentId || collabBusy || saving}
+                  onClick={handleAddCollaborator}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <UserPlus size={14} />
+                  {collabBusy ? "Đang lưu…" : "Thêm hỗ trợ"}
+                </button>
+              </div>
+            )}
+
+            {collabNotice && (
+              <p
+                role="status"
+                style={{
+                  margin: 0,
+                  fontSize: "12.5px",
+                  color: "#047857",
+                  fontWeight: 600,
+                }}
+              >
+                {collabNotice}
+              </p>
+            )}
+          </div>
+
           {error && (
             <p className="assign-error-box" role="alert">
               {error}
@@ -208,17 +400,17 @@ export default function AssignTicketModal({ ticket, onClose, onAssigned }) {
             <button
               type="button"
               className="secondary-button ticket-secondary-button"
-              disabled={saving}
+              disabled={saving || collabBusy}
               onClick={onClose}
             >
-              Hủy
+              Đóng
             </button>
             <button
               type="submit"
               className="primary-button"
-              disabled={loading || saving || (mode === "manual" && !agentId)}
+              disabled={loading || saving || collabBusy || (mode === "manual" && !agentId)}
             >
-              {saving ? "Đang phân công…" : "Xác nhận phân công"}
+              {saving ? "Đang phân công…" : "Lưu phân công chính"}
             </button>
           </footer>
         </form>

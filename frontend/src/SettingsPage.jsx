@@ -1,92 +1,71 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bell,
+  BookOpen,
   Building2,
   Camera,
   Check,
   ChevronRight,
+  Copy,
   Globe2,
   KeyRound,
+  Lock,
   Mail,
   MessageCircle,
+  Plus,
   Send,
   ShieldCheck,
+  Unlock,
   UserRound,
   Users,
   X,
 } from "lucide-react";
 import WorkspaceSettings from "./WorkspaceSettings.jsx";
+import KnowledgeBaseSettings from "./KnowledgeBaseSettings.jsx";
+import api, { resolveApiOrigin } from "./services/api.js";
 import { shopChannelsApi } from "./services/shopChannelsApi.js";
+import {
+  EmptyState,
+  FeedbackBanner,
+  StatusBadge,
+} from "./components/ui/Primitives.jsx";
 
 const settingsTabs = [
   {
     id: "profile",
     label: "Hồ sơ cá nhân",
-    description: "Tài khoản và bảo mật",
+    description: "Quản lý thông tin tài khoản và bảo mật đăng nhập.",
     icon: UserRound,
   },
   {
     id: "team",
-    label: "Thành viên & Phân quyền",
-    description: "Quản lý nhóm hỗ trợ",
+    label: "Thành viên & Quyền",
+    description: "Quản lý danh sách nhân sự và vai trò trong doanh nghiệp.",
     icon: Users,
   },
   {
     id: "channels",
     label: "Kênh hỗ trợ",
-    description: "Kết nối các kênh tiếp nhận",
+    description: "Kết nối và cấu hình các kênh Web, Email và Telegram.",
     icon: MessageCircle,
+  },
+  {
+    id: "knowledge",
+    label: "Kho tri thức AI",
+    description: "Chính sách và dữ liệu để trợ lý AI trích dẫn trả lời.",
+    icon: BookOpen,
   },
   {
     id: "notifications",
     label: "Thông báo",
-    description: "Tùy chỉnh cách nhận tin",
+    description: "Tùy chỉnh cách nhận cảnh báo trong quá trình hỗ trợ.",
     icon: Bell,
   },
   {
     id: "workspace",
-    label: "Tổ chức / Workspace",
-    description: "Thông tin không gian làm việc",
+    label: "Doanh nghiệp",
+    description: "Thông tin doanh nghiệp, khóa tích hợp và mã nhúng.",
     icon: Building2,
-  },
-];
-
-const initialMembers = [
-  {
-    id: "np",
-    name: "Võ Ngọc Phú",
-    email: "vongocphu136@gmail.com",
-    initials: "NP",
-    role: "Quản trị viên",
-    status: "Đang hoạt động",
-    color: "mint",
-  },
-  {
-    id: "hp",
-    name: "Võ Hồng Phúc",
-    email: "hongphuc@helpdesk.com",
-    initials: "HP",
-    role: "Nhân viên CSKH",
-    status: "Đang hoạt động",
-    color: "lilac",
-  },
-  {
-    id: "tl",
-    name: "Võ Thị Thu Lộc",
-    email: "votthuloc@dtu.edu.vn",
-    initials: "TL",
-    role: "Quản lý CSKH",
-    status: "Đang hoạt động",
-    color: "peach",
-  },
-  {
-    id: "td",
-    name: "Trương Đình Thảo Đoan",
-    email: "thaodoan29082005@gmail.com",
-    initials: "TĐ",
-    role: "Nhân viên CSKH",
-    status: "Đang hoạt động",
-    color: "blue",
   },
 ];
 
@@ -100,7 +79,7 @@ const initialNotifications = [
   {
     id: "in-app",
     title: "Chuông báo ứng dụng",
-    detail: "Hiển thị thông báo trong HelpDesk.",
+    detail: "Hiển thị thông báo trong HelpDesk+.",
     enabled: true,
   },
   {
@@ -129,16 +108,29 @@ function mapRoleLabel(roleInput) {
   return "Nhân viên CSKH";
 }
 
-function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUser }) {
+function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUser, tenantName = "" }) {
   const roleKey = String(currentUser?.role || "admin").toLowerCase();
   const isPlatformAdmin = roleKey === "platform_admin";
+  const isAdmin = roleKey === "admin";
   const isAgent = roleKey === "agent" || roleKey === "nhân viên cskh";
   const isManager = roleKey === "manager" || roleKey === "quản lý cskh";
+  const [staffList, setStaffList] = useState([]);
+  const [staffLoading, setStaffLoading] = useState(false);
+  const [staffError, setStaffError] = useState("");
+  const [staffAdding, setStaffAdding] = useState(false);
+  const [staffSaving, setStaffSaving] = useState(false);
+  const [staffBusyId, setStaffBusyId] = useState("");
+  const [staffForm, setStaffForm] = useState({
+    full_name: "",
+    email: "",
+    password: "",
+    role: "agent",
+  });
   const [activeTab, setActiveTab] = useState(defaultTab);
   const currentPasswordRef = useRef(null);
   const [profile, setProfile] = useState({
-    name: currentUser?.full_name || currentUser?.name || "Võ Ngọc Phú",
-    email: currentUser?.email || "vongocphu136@gmail.com",
+    name: currentUser?.full_name || currentUser?.name || "",
+    email: currentUser?.email || "",
     role: currentUser?.roleLabel || mapRoleLabel(currentUser?.role),
   });
   const [avatar, setAvatar] = useState("");
@@ -151,13 +143,37 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
   const [channelStatus, setChannelStatus] = useState("idle");
   const [channelError, setChannelError] = useState("");
   const [channelSaving, setChannelSaving] = useState(false);
+  const [tenantSiteKey, setTenantSiteKey] = useState("");
+  const [embedCopied, setEmbedCopied] = useState(false);
+  const [telegramPublicUrl, setTelegramPublicUrl] = useState("");
+  const [webhookRegistering, setWebhookRegistering] = useState(false);
   const [channelForm, setChannelForm] = useState({
-    channel_type: "telegram",
+    channel_type: "web",
     channel_name: "",
     is_active: true,
+    brand_name: "",
+    primary_color: "#087c53",
+    welcome_message: "",
+    allowed_domains: "",
     bot_username: "",
     telegram_bot_token: "",
     telegram_webhook_secret: "",
+    telegram_welcome_message: "",
+    telegram_shop_url: "",
+    telegram_menu_buttons: [
+      {
+        label: "🛡️ Bảo hành & Đổi trả",
+        prompt: "Cho tôi hỏi chính sách bảo hành và đổi trả sản phẩm của cửa hàng như thế nào?",
+      },
+      {
+        label: "📦 Tra cứu đơn hàng",
+        prompt: "__ACTION_ORDER__",
+      },
+      {
+        label: "💬 Thời gian & Kênh hỗ trợ",
+        prompt: "Cho tôi biết thời gian làm việc và các kênh hỗ trợ của cửa hàng.",
+      },
+    ],
     imap_host: "",
     imap_user: "",
     imap_pass: "",
@@ -173,8 +189,8 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
   useEffect(() => {
     if (currentUser) {
       setProfile({
-        name: currentUser.full_name || currentUser.name || "Võ Ngọc Phú",
-        email: currentUser.email || "vongocphu136@gmail.com",
+        name: currentUser.full_name || currentUser.name || "",
+        email: currentUser.email || "",
         role: currentUser.roleLabel || mapRoleLabel(currentUser.role),
       });
     }
@@ -204,6 +220,88 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
     return () => window.clearTimeout(focusTimer);
   }, [activeTab, focusPassword]);
 
+  const loadStaff = async () => {
+    if (isAgent || isPlatformAdmin) return;
+    setStaffLoading(true);
+    setStaffError("");
+    try {
+      const res = await api.get("/tenants/staff");
+      const rows = res?.data?.data ?? res?.data ?? [];
+      setStaffList(Array.isArray(rows) ? rows : []);
+    } catch (err) {
+      const msg = err?.response?.data?.message ?? err?.message;
+      setStaffError(
+        Array.isArray(msg) ? msg.join(". ") : msg || "Không tải được danh sách nhân viên.",
+      );
+    } finally {
+      setStaffLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "team" && !isAgent && !isPlatformAdmin) {
+      void loadStaff();
+    }
+  }, [activeTab, isAgent, isPlatformAdmin]);
+
+  const handleCreateStaff = async (event) => {
+    event.preventDefault();
+    if (!isAdmin || staffSaving) return;
+    setStaffSaving(true);
+    setStaffError("");
+    try {
+      const res = await api.post("/tenants/staff", {
+        full_name: staffForm.full_name.trim(),
+        email: staffForm.email.trim(),
+        password: staffForm.password,
+        role: staffForm.role,
+      });
+      const created = res?.data?.data ?? res?.data;
+      if (created) {
+        setStaffList((prev) => [...prev, created]);
+      }
+      setStaffForm({ full_name: "", email: "", password: "", role: "agent" });
+      setStaffAdding(false);
+      setFeedbackType("success");
+      setSavedMessage(
+        `Đã tạo tài khoản ${mapRoleLabel(staffForm.role)} cho ${staffForm.email.trim()}.`,
+      );
+    } catch (err) {
+      const msg = err?.response?.data?.message ?? err?.message;
+      setStaffError(
+        Array.isArray(msg) ? msg.join(". ") : msg || "Không thể tạo nhân viên mới.",
+      );
+    } finally {
+      setStaffSaving(false);
+    }
+  };
+
+  const handleUpdateStaff = async (member, patch) => {
+    if (!isAdmin || staffBusyId) return;
+    setStaffBusyId(member.user_id);
+    setStaffError("");
+    try {
+      const res = await api.patch(`/tenants/staff/${member.user_id}`, patch);
+      const updated = res?.data?.data ?? res?.data;
+      if (updated) {
+        setStaffList((prev) =>
+          prev.map((item) =>
+            item.user_id === member.user_id ? { ...item, ...updated } : item,
+          ),
+        );
+      }
+      setFeedbackType("success");
+      setSavedMessage(`Đã cập nhật nhân viên ${member.full_name}.`);
+    } catch (err) {
+      const msg = err?.response?.data?.message ?? err?.message;
+      setStaffError(
+        Array.isArray(msg) ? msg.join(". ") : msg || "Không thể cập nhật nhân viên.",
+      );
+    } finally {
+      setStaffBusyId("");
+    }
+  };
+
   useEffect(() => {
     if (roleKey !== "admin") return undefined;
     let active = true;
@@ -215,6 +313,34 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
         if (!active) return;
         setChannels(items);
         setChannelStatus("ready");
+        const webCh = items.find((ch) => ch.channel_type === "web");
+        const emailCh = items.find((ch) => ch.channel_type === "email");
+        const tgCh = items.find((ch) => ch.channel_type === "telegram");
+        const domains = Array.isArray(webCh?.config?.allowed_domains)
+          ? webCh.config.allowed_domains.join("\n")
+          : String(webCh?.config?.allowed_domains || "");
+        setChannelForm((prev) => ({
+          ...prev,
+          brand_name: webCh?.config?.brand_name || prev.brand_name,
+          primary_color: webCh?.config?.primary_color || prev.primary_color || "#087c53",
+          welcome_message: webCh?.config?.welcome_message || prev.welcome_message,
+          allowed_domains: domains || prev.allowed_domains,
+          imap_host: emailCh?.config?.imap_host || prev.imap_host || "imap.gmail.com",
+          imap_user: emailCh?.config?.imap_user || prev.imap_user,
+          smtp_host: emailCh?.config?.smtp_host || prev.smtp_host || "smtp.gmail.com",
+          smtp_user: emailCh?.config?.smtp_user || prev.smtp_user,
+          smtp_from: emailCh?.config?.smtp_from || emailCh?.config?.smtp_user || prev.smtp_from,
+          bot_username: tgCh?.config?.bot_username || prev.bot_username,
+          telegram_welcome_message:
+            tgCh?.config?.telegram_welcome_message || prev.telegram_welcome_message,
+          telegram_shop_url:
+            tgCh?.config?.telegram_shop_url || prev.telegram_shop_url,
+          telegram_menu_buttons:
+            Array.isArray(tgCh?.config?.telegram_menu_buttons) &&
+            tgCh.config.telegram_menu_buttons.length > 0
+              ? tgCh.config.telegram_menu_buttons
+              : prev.telegram_menu_buttons,
+        }));
       })
       .catch((error) => {
         if (!active) return;
@@ -222,12 +348,25 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
         setChannelStatus("unavailable");
         setChannelError(
           error?.response?.status === 404
-            ? "API cấu hình kênh chưa được mở trên Backend cho Shop đang đăng nhập."
+            ? "API cấu hình kênh chưa được mở trên Backend cho doanh nghiệp đang đăng nhập."
             : error?.response?.data?.message ||
-                error?.message ||
-                "Không tải được cấu hình kênh của Shop hiện tại.",
+            error?.message ||
+            "Không tải được cấu hình kênh của doanh nghiệp hiện tại.",
         );
       });
+    api
+      .get("/tenants")
+      .then((res) => {
+        if (!active) return;
+        const list = res?.data?.data ?? res?.data ?? [];
+        const currentTenant = Array.isArray(list)
+          ? list.find((t) => t.tenant_id === currentUser?.tenant_id) ?? list[0]
+          : null;
+        if (currentTenant?.site_key) {
+          setTenantSiteKey(currentTenant.site_key);
+        }
+      })
+      .catch(() => undefined);
     return () => {
       active = false;
     };
@@ -281,7 +420,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
   const visibleSettingsTabs = isPlatformAdmin
     ? settingsTabs.filter((tab) => ["profile", "workspace"].includes(tab.id))
     : isAgent
-      ? settingsTabs.filter((tab) => !["team", "channels", "workspace"].includes(tab.id))
+      ? settingsTabs.filter((tab) => !["team", "channels", "knowledge", "workspace"].includes(tab.id))
       : isManager
         ? settingsTabs.filter((tab) => !["channels", "workspace"].includes(tab.id))
         : settingsTabs;
@@ -295,42 +434,44 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
           <h1>Cài đặt</h1>
         </div>
         <span className="settings-workspace-badge">
-          <Building2 size={14} /> HelpDesk
+          <Building2 size={14} /> {tenantName || (isPlatformAdmin ? "Nền tảng HelpDesk+" : "HelpDesk+")}
         </span>
       </header>
 
       <div className="settings-layout">
-        <nav
-          className="settings-tabs"
-          role="tablist"
-          aria-label="Danh mục cài đặt"
-        >
-          {visibleSettingsTabs.map(({ id, label, icon: Icon }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              aria-selected={activeTab === id}
-              className={
-                activeTab === id
-                  ? "settings-tab settings-tab-active"
-                  : "settings-tab"
-              }
-              onClick={() => {
-                setActiveTab(id);
-                setSavedMessage("");
-              }}
-            >
-              <span className="settings-tab-icon">
-                <Icon size={17} />
-              </span>
-              <span className="settings-tab-copy">
-                <strong>{label}</strong>
-              </span>
-              <ChevronRight className="settings-tab-arrow" size={15} />
-            </button>
-          ))}
-        </nav>
+        <div className="settings-tabs-wrap">
+          <nav
+            className="settings-tabs"
+            role="tablist"
+            aria-label="Danh mục cài đặt"
+          >
+            {visibleSettingsTabs.map(({ id, label, icon: Icon }) => (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === id}
+                className={
+                  activeTab === id
+                    ? "settings-tab settings-tab-active"
+                    : "settings-tab"
+                }
+                onClick={() => {
+                  setActiveTab(id);
+                  setSavedMessage("");
+                }}
+              >
+                <span className="settings-tab-icon">
+                  <Icon size={17} />
+                </span>
+                <span className="settings-tab-copy">
+                  <strong>{label}</strong>
+                </span>
+                <ChevronRight className="settings-tab-arrow" size={15} />
+              </button>
+            ))}
+          </nav>
+        </div>
 
         <main
           className="settings-content"
@@ -340,6 +481,9 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
           <header className="settings-section-heading">
             <div>
               <h2>{activeTabDetails?.label}</h2>
+              {activeTabDetails?.description && (
+                <p>{activeTabDetails.description}</p>
+              )}
             </div>
             {savedMessage && (
               <span
@@ -364,7 +508,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
               >
                 <div className="settings-card-heading">
                   <div>
-                    <h3>Thông tin cá nhân</h3>
+                    <h3>Ảnh đại diện &amp; Liên hệ</h3>
                   </div>
                 </div>
                 <div className="settings-profile-main">
@@ -489,66 +633,213 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
             <section className="settings-card settings-team-card">
               <div className="settings-card-heading settings-team-heading">
                 <div>
-                  <h3>Thành viên workspace</h3>
-                  {isManager && (
-                    <p style={{ fontSize: "12px", color: "#6b7280", marginTop: "4px" }}>
-                      Danh sách thành viên chỉ đọc; thay đổi cần API quản trị tenant.
-                    </p>
-                  )}
+                  <h3>Danh sách nhân sự ({staffList.length})</h3>
+                  <p className="hd-section-caption">
+                    {isAdmin
+                      ? "Quản trị viên có thể tạo tài khoản Quản lý, Nhân viên CSKH hoặc Quản trị phụ trong doanh nghiệp này."
+                      : "Danh sách nhân sự thuộc doanh nghiệp hiện tại (chỉ Quản trị viên mới có quyền thêm hoặc sửa)."}
+                  </p>
                 </div>
+                {isAdmin && !staffAdding && (
+                  <button
+                    type="button"
+                    className="settings-primary-button"
+                    onClick={() => {
+                      setStaffError("");
+                      setStaffAdding(true);
+                    }}
+                  >
+                    <Plus size={15} aria-hidden="true" /> Thêm nhân viên
+                  </button>
+                )}
               </div>
-              <div className="settings-team-table-wrap">
-                <table className="settings-team-table">
-                  <thead>
-                    <tr>
-                      <th>THÀNH VIÊN</th>
-                      <th>VAI TRÒ</th>
-                      <th>TRẠNG THÁI</th>
-                      <th>
-                        <span className="settings-actions-heading">
-                          THAO TÁC
-                        </span>
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {initialMembers.map((member) => (
-                      <tr key={member.id}>
-                        <td>
-                          <div className="settings-member-cell">
-                            <span className={`avatar avatar-${member.color}`}>
-                              {member.initials}
-                            </span>
-                            <span>
-                              <strong>{member.name}</strong>
-                              <small>{member.email}</small>
-                            </span>
-                          </div>
-                        </td>
-                        <td>
-                          <span>{member.role}</span>
-                        </td>
-                        <td>
-                          <span
-                            className={
-                              member.status === "Đang hoạt động"
-                                ? "settings-member-status settings-member-online"
-                                : "settings-member-status settings-member-offline"
-                            }
-                          >
-                            <i />
-                            {member.status}
+
+              <FeedbackBanner tone="danger">{staffError}</FeedbackBanner>
+
+              {isAdmin && staffAdding && (
+                <form
+                  className="workspace-shop-form hd-inline-form-card"
+                  onSubmit={handleCreateStaff}
+                >
+                  <label className="settings-field">
+                    <span>Họ và tên nhân viên</span>
+                    <input
+                      required
+                      minLength={2}
+                      maxLength={150}
+                      placeholder="VD: Nguyễn Văn A"
+                      value={staffForm.full_name}
+                      onChange={(e) =>
+                        setStaffForm({ ...staffForm, full_name: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>Email đăng nhập</span>
+                    <input
+                      required
+                      type="email"
+                      placeholder="VD: agent1@tgdd.vn"
+                      value={staffForm.email}
+                      onChange={(e) =>
+                        setStaffForm({ ...staffForm, email: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>Mật khẩu ban đầu</span>
+                    <input
+                      required
+                      type="password"
+                      minLength={8}
+                      maxLength={72}
+                      placeholder="Tối thiểu 8 ký tự (vd: Password123456!)"
+                      value={staffForm.password}
+                      onChange={(e) =>
+                        setStaffForm({ ...staffForm, password: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="settings-field">
+                    <span>Vai trò trong doanh nghiệp</span>
+                    <select
+                      value={staffForm.role}
+                      onChange={(e) =>
+                        setStaffForm({ ...staffForm, role: e.target.value })
+                      }
+                    >
+                      <option value="agent">Nhân viên CSKH (Agent)</option>
+                      <option value="manager">Quản lý CSKH (Manager)</option>
+                      <option value="admin">Quản trị viên doanh nghiệp (Admin)</option>
+                    </select>
+                  </label>
+                  <footer className="workspace-shop-actions">
+                    <button
+                      type="button"
+                      className="workspace-secondary-button"
+                      onClick={() => setStaffAdding(false)}
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="submit"
+                      className="settings-save-button"
+                      disabled={staffSaving}
+                    >
+                      <Check size={15} />{" "}
+                      {staffSaving ? "Đang tạo..." : "Tạo nhân viên"}
+                    </button>
+                  </footer>
+                </form>
+              )}
+
+              <div className="settings-team-table-wrap hd-table-scroll">
+                {staffLoading && staffList.length === 0 ? (
+                  <EmptyState live>Đang tải danh sách nhân viên...</EmptyState>
+                ) : (
+                  <table className="settings-team-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">THÀNH VIÊN</th>
+                        <th scope="col">VAI TRÒ</th>
+                        <th scope="col">TRẠNG THÁI</th>
+                        <th scope="col">
+                          <span className="settings-actions-heading">
+                            THAO TÁC
                           </span>
-                        </td>
-                        <td>
-                          <span style={{ fontSize: "11px", color: "#9ca3af" }}>
-                            Chỉ xem
-                          </span>
-                        </td>
+                        </th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {staffList.map((member) => {
+                        const isSelf = member.user_id === currentUser?.user_id;
+                        const isActive = member.status === "active";
+                        const initials = (member.full_name || "NV")
+                          .trim()
+                          .split(/\s+/)
+                          .map((w) => w[0])
+                          .slice(-2)
+                          .join("")
+                          .toUpperCase();
+                        return (
+                          <tr key={member.user_id}>
+                            <td>
+                              <div className="settings-member-cell">
+                                <span className="avatar avatar-teal">
+                                  {initials}
+                                </span>
+                                <span>
+                                  <strong>
+                                    {member.full_name}
+                                    {isSelf ? " (Bạn)" : ""}
+                                  </strong>
+                                  <small>{member.email}</small>
+                                </span>
+                              </div>
+                            </td>
+                            <td>
+                              {isAdmin && !isSelf ? (
+                                <select
+                                  className="hd-role-select"
+                                  aria-label={`Vai trò của ${member.full_name}`}
+                                  value={member.role}
+                                  disabled={staffBusyId === member.user_id}
+                                  onChange={(e) =>
+                                    void handleUpdateStaff(member, {
+                                      role: e.target.value,
+                                    })
+                                  }
+                                >
+                                  <option value="agent">Nhân viên CSKH (Agent)</option>
+                                  <option value="manager">Quản lý CSKH (Manager)</option>
+                                  <option value="admin">Quản trị viên (Admin)</option>
+                                </select>
+                              ) : (
+                                <span>{mapRoleLabel(member.role)}</span>
+                              )}
+                            </td>
+                            <td>
+                              <StatusBadge
+                                tone={isActive ? "success" : "danger"}
+                                dot
+                              >
+                                {isActive ? "Đang hoạt động" : "Tạm khóa"}
+                              </StatusBadge>
+                            </td>
+                            <td>
+                              {isAdmin && !isSelf ? (
+                                <button
+                                  type="button"
+                                  className="workspace-secondary-button"
+                                  disabled={staffBusyId === member.user_id}
+                                  onClick={() =>
+                                    void handleUpdateStaff(member, {
+                                      status: isActive ? "inactive" : "active",
+                                    })
+                                  }
+                                >
+                                  {isActive ? (
+                                    <>
+                                      <Lock size={13} aria-hidden="true" /> Khóa
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Unlock size={13} aria-hidden="true" /> Mở khóa
+                                    </>
+                                  )}
+                                </button>
+                              ) : (
+                                <span className="hd-muted-note">
+                                  {isSelf ? "Đang đăng nhập" : "Chỉ xem"}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </section>
           )}
@@ -558,15 +849,15 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
               <section className="settings-card settings-list-card">
                 <div className="settings-card-heading">
                   <div>
-                    <h3>Kênh tiếp nhận</h3>
+                    <h3>Trạng thái kết nối kênh</h3>
                     <p>
-                      Cấu hình áp dụng cho Shop hiện tại theo tenant trong phiên đăng nhập.
+                      Cấu hình áp dụng riêng cho doanh nghiệp hiện tại trong phiên đăng nhập.
                     </p>
                   </div>
                 </div>
                 {channelStatus === "loading" && (
                   <p className="settings-channel-status" role="status">
-                    Đang tải cấu hình kênh của Shop hiện tại…
+                    Đang tải cấu hình kênh của doanh nghiệp hiện tại…
                   </p>
                 )}
                 {channelStatus === "unavailable" && (
@@ -576,7 +867,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                 )}
                 {channelStatus === "ready" && channels.length === 0 && (
                   <p className="settings-channel-status" role="status">
-                    Shop hiện tại chưa cấu hình kênh tiếp nhận.
+                    Doanh nghiệp hiện tại chưa cấu hình kênh tiếp nhận.
                   </p>
                 )}
                 {channelStatus === "ready" && channels.length > 0 && (
@@ -601,7 +892,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                             <strong>{name}</strong>
                             {channel.address && <small>{channel.address}</small>}
                           </span>
-                          <span className="settings-connection-status">
+                          <span className={`settings-connection-status ${channel.is_active ? "is-active" : "is-inactive"}`}>
                             <i />
                             {channel.is_active ? "Đang bật" : "Đang tắt"}
                           </span>
@@ -612,6 +903,41 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                 )}
               </section>
 
+              {!isAgent && tenantSiteKey && (
+                <section className="settings-card">
+                  <div className="settings-card-heading">
+                    <div>
+                      <h3>Mã nhúng Chatbox Website</h3>
+                      <p>
+                        Sao chép đoạn mã bên dưới và dán trước thẻ đóng <code>&lt;/body&gt;</code> trên website doanh nghiệp.
+                      </p>
+                    </div>
+                  </div>
+                  <pre className="hd-code-snippet">
+                    {`<script src="${window.location.origin}/widget.js" data-helpdesk-site-key="${tenantSiteKey}" data-api-url="${resolveApiOrigin()}"></script>`}
+                  </pre>
+                  <div className="settings-snippet-actions">
+                    <button
+                      type="button"
+                      className="workspace-secondary-button"
+                      onClick={async () => {
+                        const snippet = `<script src="${window.location.origin}/widget.js" data-helpdesk-site-key="${tenantSiteKey}" data-api-url="${resolveApiOrigin()}"></script>`;
+                        try {
+                          await navigator.clipboard.writeText(snippet);
+                          setEmbedCopied(true);
+                          window.setTimeout(() => setEmbedCopied(false), 2000);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                    >
+                      {embedCopied ? <Check size={14} /> : <Copy size={14} />}
+                      {embedCopied ? "Đã sao chép mã nhúng" : "Sao chép mã nhúng"}
+                    </button>
+                  </div>
+                </section>
+              )}
+
               {!isAgent && (
                 <form
                   className="settings-card"
@@ -620,14 +946,37 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                     if (channelSaving) return;
                     setChannelSaving(true);
                     try {
+                      const isWeb = channelForm.channel_type === "web";
                       const isTg = channelForm.channel_type === "telegram";
-                      const config = isTg
+                      const allowedDomainsList = channelForm.allowed_domains
+                        .split(/[\n,]+/)
+                        .map((item) => item.trim())
+                        .filter(Boolean);
+                      const config = isWeb
                         ? {
+                          brand_name: channelForm.brand_name.trim() || undefined,
+                          primary_color: channelForm.primary_color.trim() || "#087c53",
+                          welcome_message: channelForm.welcome_message.trim() || undefined,
+                          allowed_domains: allowedDomainsList,
+                        }
+                        : isTg
+                          ? {
                             bot_username: channelForm.bot_username.trim() || undefined,
                             telegram_bot_token: channelForm.telegram_bot_token.trim(),
                             telegram_webhook_secret: channelForm.telegram_webhook_secret.trim(),
+                            telegram_welcome_message:
+                              channelForm.telegram_welcome_message.trim() || undefined,
+                            telegram_shop_url:
+                              channelForm.telegram_shop_url.trim() || undefined,
+                            telegram_menu_buttons: (channelForm.telegram_menu_buttons || [])
+                              .map((b) => ({
+                                label: String(b.label || "").trim(),
+                                prompt: String(b.prompt || "").trim(),
+                              }))
+                              .filter((b) => b.label && b.prompt)
+                              .slice(0, 6),
                           }
-                        : {
+                          : {
                             imap_host: channelForm.imap_host.trim() || undefined,
                             imap_user: channelForm.imap_user.trim() || undefined,
                             imap_pass: channelForm.imap_pass.trim(),
@@ -640,7 +989,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                         channel_type: channelForm.channel_type,
                         channel_name:
                           channelForm.channel_name.trim() ||
-                          (isTg ? "Telegram Bot" : "Email Support"),
+                          (isWeb ? "Web Widget" : isTg ? "Telegram Bot" : "Email Support"),
                         is_active: channelForm.is_active,
                         config,
                       });
@@ -654,12 +1003,12 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                         imap_pass: "",
                         smtp_pass: "",
                       }));
-                      showSaved("Đã lưu cấu hình kênh cho Shop hiện tại.");
+                      showSaved("Đã lưu cấu hình kênh cho doanh nghiệp hiện tại.");
                     } catch (err) {
                       showSaved(
                         err?.response?.data?.message ||
-                          err?.message ||
-                          "Không lưu được cấu hình kênh.",
+                        err?.message ||
+                        "Không lưu được cấu hình kênh.",
                         "error",
                       );
                     } finally {
@@ -669,10 +1018,15 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                 >
                   <div className="settings-card-heading">
                     <div>
-                      <h3>Cập nhật cấu hình Telegram / Email theo Shop</h3>
-                      <p>Để trống mật khẩu/token nếu muốn giữ nguyên bí mật đã lưu trên máy chủ.</p>
+                      <h3>Cấu hình chi tiết Web / Telegram / Email</h3>
+                      <p>Mọi thông tin nhạy cảm (Token, mật khẩu) được mã hóa AES-256-GCM khi lưu và không hiển thị lại bản rõ.</p>
                     </div>
                   </div>
+                  {savedMessage && (
+                    <FeedbackBanner tone={feedbackType === "error" ? "danger" : "success"}>
+                      {savedMessage}
+                    </FeedbackBanner>
+                  )}
                   <div className="settings-profile-fields">
                     <label className="settings-field">
                       <span>Loại kênh</span>
@@ -682,6 +1036,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           setChannelForm((p) => ({ ...p, channel_type: e.target.value }))
                         }
                       >
+                        <option value="web">Web Chatbox Widget</option>
                         <option value="telegram">Telegram Bot</option>
                         <option value="email">Email (IMAP/SMTP)</option>
                       </select>
@@ -694,16 +1049,65 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           setChannelForm((p) => ({ ...p, channel_name: e.target.value }))
                         }
                         placeholder={
-                          channelForm.channel_type === "telegram"
-                            ? "Telegram Shop"
-                            : "Email Support Shop"
+                          channelForm.channel_type === "web"
+                            ? "Web Widget"
+                            : channelForm.channel_type === "telegram"
+                              ? "Telegram Bot"
+                              : "Email hỗ trợ"
                         }
                       />
                     </label>
-                    {channelForm.channel_type === "telegram" ? (
+                    {channelForm.channel_type === "web" ? (
                       <>
                         <label className="settings-field">
-                          <span>Bot Username</span>
+                          <span>Tên thương hiệu trên Chatbox</span>
+                          <input
+                            value={channelForm.brand_name}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, brand_name: e.target.value }))
+                            }
+                            placeholder="Ví dụ: NovaTech Store"
+                          />
+                        </label>
+                        <label className="settings-field">
+                          <span>Màu chủ đạo (Hex)</span>
+                          <input
+                            value={channelForm.primary_color}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, primary_color: e.target.value }))
+                            }
+                            placeholder="#087c53"
+                          />
+                        </label>
+                        <label className="settings-field settings-field-full">
+                          <span>Lời chào tự động trên Chatbox</span>
+                          <input
+                            value={channelForm.welcome_message}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, welcome_message: e.target.value }))
+                            }
+                            placeholder="Xin chào! Chúng tôi có thể giúp gì cho bạn?"
+                          />
+                        </label>
+                        <label className="settings-field settings-field-full">
+                          <span>Tên miền được phép nhúng</span>
+                          <textarea
+                            rows={3}
+                            value={channelForm.allowed_domains}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({ ...p, allowed_domains: e.target.value }))
+                            }
+                            placeholder={"http://localhost:4001\nhttps://shop.example.com"}
+                          />
+                          <small className="settings-field-hint">
+                            Nhập mỗi dòng một địa chỉ nguồn (origin) được phép hiển thị Chatbox.
+                          </small>
+                        </label>
+                      </>
+                    ) : channelForm.channel_type === "telegram" ? (
+                      <>
+                        <label className="settings-field">
+                          <span>Tên tài khoản Bot</span>
                           <input
                             value={channelForm.bot_username}
                             onChange={(e) =>
@@ -713,7 +1117,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           />
                         </label>
                         <label className="settings-field">
-                          <span>Telegram Bot Token</span>
+                          <span>Mã Token Telegram Bot</span>
                           <input
                             type="password"
                             autoComplete="new-password"
@@ -728,7 +1132,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           />
                         </label>
                         <label className="settings-field">
-                          <span>Webhook Secret</span>
+                          <span>Khóa bí mật Webhook</span>
                           <input
                             type="password"
                             autoComplete="new-password"
@@ -739,14 +1143,181 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                                 telegram_webhook_secret: e.target.value,
                               }))
                             }
-                            placeholder="Secret bảo vệ webhook"
+                            placeholder="Chuỗi bí mật xác thực webhook"
                           />
                         </label>
+                        <label className="settings-field">
+                          <span>Liên kết Website cửa hàng</span>
+                          <input
+                            value={channelForm.telegram_shop_url}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({
+                                ...p,
+                                telegram_shop_url: e.target.value,
+                              }))
+                            }
+                            placeholder="https://noahretail.vn (tùy chọn)"
+                          />
+                          <small className="settings-field-hint">
+                            Hiển thị nút mở nhanh website ngay trong menu Telegram.
+                          </small>
+                        </label>
+                        <label className="settings-field settings-field-full">
+                          <span>Lời chào Khung Menu Telegram (/start &amp; /menu)</span>
+                          <textarea
+                            rows={2}
+                            value={channelForm.telegram_welcome_message}
+                            onChange={(e) =>
+                              setChannelForm((p) => ({
+                                ...p,
+                                telegram_welcome_message: e.target.value,
+                              }))
+                            }
+                            placeholder="Để trống sẽ dùng lời chào chuẩn theo tên thương hiệu doanh nghiệp..."
+                          />
+                        </label>
+                        <div className="settings-subpanel">
+                          <div className="settings-subpanel-head">
+                            <span className="settings-subpanel-title">
+                              Tùy biến các nút Menu nhanh trên Telegram (tối đa 6 nút)
+                            </span>
+                            {(channelForm.telegram_menu_buttons || []).length < 6 && (
+                              <button
+                                type="button"
+                                className="secondary-button settings-compact-btn"
+                                onClick={() =>
+                                  setChannelForm((p) => ({
+                                    ...p,
+                                    telegram_menu_buttons: [
+                                      ...(p.telegram_menu_buttons || []),
+                                      { label: "✨ Chủ đề mới", prompt: "Cho tôi hỏi về..." },
+                                    ],
+                                  }))
+                                }
+                              >
+                                + Thêm nút menu
+                              </button>
+                            )}
+                          </div>
+                          <small className="settings-subpanel-hint">
+                            Khách chạm nút trên Telegram sẽ tự động gửi câu hỏi cho AI trả lời từ Kho tri thức (dùng <code>__ACTION_ORDER__</code> cho nút Tra cứu đơn hàng).
+                          </small>
+                          {(channelForm.telegram_menu_buttons || []).map((btn, idx) => (
+                            <div key={idx} className="settings-tg-menu-row">
+                              <input
+                                value={btn.label}
+                                placeholder="Tên nút (VD: 🛡️ Bảo hành)"
+                                onChange={(e) =>
+                                  setChannelForm((p) => ({
+                                    ...p,
+                                    telegram_menu_buttons: p.telegram_menu_buttons.map((item, i) =>
+                                      i === idx ? { ...item, label: e.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                              />
+                              <input
+                                value={btn.prompt}
+                                placeholder="Câu hỏi gửi AI hoặc __ACTION_ORDER__"
+                                onChange={(e) =>
+                                  setChannelForm((p) => ({
+                                    ...p,
+                                    telegram_menu_buttons: p.telegram_menu_buttons.map((item, i) =>
+                                      i === idx ? { ...item, prompt: e.target.value } : item,
+                                    ),
+                                  }))
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="secondary-button settings-compact-btn"
+                                onClick={() =>
+                                  setChannelForm((p) => ({
+                                    ...p,
+                                    telegram_menu_buttons: p.telegram_menu_buttons.filter(
+                                      (_, i) => i !== idx,
+                                    ),
+                                  }))
+                                }
+                              >
+                                Xóa
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                        {(() => {
+                          const tgChannel = channels.find((c) => c.channel_type === "telegram");
+                          return (
+                            <div className="settings-subpanel">
+                              <span className="settings-subpanel-title">
+                                Đăng ký Telegram Webhook (HTTPS)
+                              </span>
+                              {tgChannel?.config?.webhook_url && (
+                                <small className="settings-subpanel-status">
+                                  Webhook đang hoạt động: <code>{tgChannel.config.webhook_url}</code>
+                                </small>
+                              )}
+                              {tgChannel?.channel_id && (
+                                <small className="settings-subpanel-hint">
+                                  Đường dẫn webhook doanh nghiệp này:{" "}
+                                  <code>/api/v1/webhooks/telegram/{tgChannel.channel_id}</code>
+                                </small>
+                              )}
+                              <div className="settings-webhook-row">
+                                <input
+                                  type="url"
+                                  value={telegramPublicUrl}
+                                  onChange={(e) => setTelegramPublicUrl(e.target.value)}
+                                  placeholder="https://xxxx.trycloudflare.com (bỏ trống nếu đã cấu hình PUBLIC_API_URL)"
+                                />
+                                <button
+                                  type="button"
+                                  className="workspace-secondary-button"
+                                  disabled={webhookRegistering}
+                                  onClick={async () => {
+                                    if (webhookRegistering) return;
+                                    setWebhookRegistering(true);
+                                    try {
+                                      const res = await api.post(
+                                        "/integrations/channels/telegram/register-webhook",
+                                        {
+                                          public_base_url: telegramPublicUrl.trim() || undefined,
+                                        },
+                                      );
+                                      const data = res?.data ?? res;
+                                      const refreshed = await shopChannelsApi.getChannels();
+                                      setChannels(refreshed);
+                                      showSaved(
+                                        `Đã đăng ký Telegram Webhook thành công: ${data.webhook_url}`,
+                                      );
+                                    } catch (err) {
+                                      const msg =
+                                        err?.response?.data?.message ||
+                                        err?.message ||
+                                        "Không đăng ký được Telegram Webhook.";
+                                      showSaved(
+                                        Array.isArray(msg) ? msg.join(". ") : msg,
+                                        "error",
+                                      );
+                                    } finally {
+                                      setWebhookRegistering(false);
+                                    }
+                                  }}
+                                >
+                                  <Send size={14} />{" "}
+                                  {webhookRegistering
+                                    ? "Đang đăng ký..."
+                                    : "Đăng ký Webhook Telegram"}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
                       </>
                     ) : (
                       <>
                         <label className="settings-field">
-                          <span>IMAP Host</span>
+                          <span>Máy chủ IMAP</span>
                           <input
                             value={channelForm.imap_host}
                             onChange={(e) =>
@@ -756,7 +1327,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           />
                         </label>
                         <label className="settings-field">
-                          <span>Email / IMAP User</span>
+                          <span>Tài khoản Email (IMAP)</span>
                           <input
                             value={channelForm.imap_user}
                             onChange={(e) =>
@@ -766,7 +1337,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           />
                         </label>
                         <label className="settings-field">
-                          <span>IMAP App Password</span>
+                          <span>Mật khẩu ứng dụng IMAP</span>
                           <input
                             type="password"
                             autoComplete="new-password"
@@ -778,7 +1349,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           />
                         </label>
                         <label className="settings-field">
-                          <span>SMTP Host</span>
+                          <span>Máy chủ SMTP</span>
                           <input
                             value={channelForm.smtp_host}
                             onChange={(e) =>
@@ -788,7 +1359,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           />
                         </label>
                         <label className="settings-field">
-                          <span>SMTP User / From</span>
+                          <span>Email gửi đi (SMTP)</span>
                           <input
                             value={channelForm.smtp_from}
                             onChange={(e) =>
@@ -802,7 +1373,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                           />
                         </label>
                         <label className="settings-field">
-                          <span>SMTP Password</span>
+                          <span>Mật khẩu SMTP</span>
                           <input
                             type="password"
                             autoComplete="new-password"
@@ -817,7 +1388,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                     )}
                   </div>
                   <footer className="settings-card-footer">
-                    <label style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                    <label className="hd-checkbox-row">
                       <input
                         type="checkbox"
                         checked={channelForm.is_active}
@@ -840,13 +1411,12 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
             </div>
           )}
 
+          {activeTab === "knowledge" && (
+            <KnowledgeBaseSettings isAdmin={isAdmin} />
+          )}
+
           {activeTab === "notifications" && (
             <section className="settings-card settings-list-card">
-              <div className="settings-card-heading">
-                <div>
-                  <h3>Tùy chọn thông báo</h3>
-                </div>
-              </div>
               <div className="settings-option-list">
                 {notifications.map((notification) => (
                   <div
@@ -858,6 +1428,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                     </span>
                     <span className="settings-option-copy">
                       <strong>{notification.title}</strong>
+                      {notification.detail && <small>{notification.detail}</small>}
                     </span>
                     <button
                       type="button"

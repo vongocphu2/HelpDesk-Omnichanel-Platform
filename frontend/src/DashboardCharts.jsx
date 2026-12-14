@@ -27,6 +27,18 @@ const SENTIMENTS = {
   unclassified: { label: "Chưa phân loại", color: "#a6afa9" },
 };
 
+const TOOLTIP_STYLE = {
+  backgroundColor: "var(--hd-bg-surface)",
+  border: "1px solid var(--hd-border-default)",
+  borderRadius: 8,
+  color: "var(--hd-text-primary)",
+  fontSize: 12,
+};
+
+const TOOLTIP_ITEM_STYLE = {
+  color: "var(--hd-text-primary)",
+};
+
 const numberFormat = new Intl.NumberFormat("vi-VN");
 
 function formatLocalDate(date) {
@@ -140,10 +152,13 @@ function SlaChart({ sla, period, onPeriodChange }) {
                   data={data}
                   dataKey="value"
                   nameKey="name"
+                  startAngle={90}
+                  endAngle={-270}
                   innerRadius="68%"
                   outerRadius="91%"
                   paddingAngle={3}
                   stroke="none"
+                  isAnimationActive={false}
                 >
                   {data.map((item) => (
                     <Cell key={item.name} fill={item.color} />
@@ -151,14 +166,11 @@ function SlaChart({ sla, period, onPeriodChange }) {
                 </Pie>
                 <Tooltip
                   formatter={(value, name) => [
-                    `${numberFormat.format(value)} ticket`,
+                    `${numberFormat.format(value)} yêu cầu`,
                     name,
                   ]}
-                  contentStyle={{
-                    border: "1px solid #e5ebe5",
-                    borderRadius: 8,
-                    fontSize: 12,
-                  }}
+                  contentStyle={TOOLTIP_STYLE}
+                  itemStyle={TOOLTIP_ITEM_STYLE}
                 />
               </PieChart>
             </ResponsiveContainer>
@@ -233,10 +245,13 @@ function ChannelChart({ channels, period }) {
                   data={data}
                   dataKey="count"
                   nameKey="name"
+                  startAngle={90}
+                  endAngle={-270}
                   innerRadius="68%"
                   outerRadius="91%"
                   paddingAngle={3}
                   stroke="none"
+                  isAnimationActive={false}
                 >
                   {data.map((item) => (
                     <Cell key={item.name} fill={item.color} />
@@ -244,14 +259,11 @@ function ChannelChart({ channels, period }) {
                 </Pie>
                 <Tooltip
                   formatter={(value) => [
-                    `${numberFormat.format(value)} ticket`,
+                    `${numberFormat.format(value)} yêu cầu`,
                     "Số lượng",
                   ]}
-                  contentStyle={{
-                    border: "1px solid #e5ebe5",
-                    borderRadius: 8,
-                    fontSize: 12,
-                  }}
+                  contentStyle={TOOLTIP_STYLE}
+                  itemStyle={TOOLTIP_ITEM_STYLE}
                 />
               </PieChart>
             </ResponsiveContainer>
@@ -312,7 +324,7 @@ function SentimentChart({ sentiments, period }) {
             >
               <CartesianGrid
                 horizontal={false}
-                stroke="#edf0ed"
+                stroke="var(--hd-border-subtle)"
                 strokeDasharray="3 4"
               />
               <XAxis
@@ -320,28 +332,30 @@ function SentimentChart({ sentiments, period }) {
                 allowDecimals={false}
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: "#929c95", fontSize: 10 }}
+                tick={{ fill: "var(--hd-text-muted)", fontSize: 11 }}
               />
               <YAxis
                 type="category"
                 dataKey="label"
-                width={88}
+                width={96}
                 axisLine={false}
                 tickLine={false}
-                tick={{ fill: "#69756e", fontSize: 10 }}
+                tick={{ fill: "var(--hd-text-secondary)", fontSize: 11.5 }}
               />
               <Tooltip
                 formatter={(value) => [
-                  `${numberFormat.format(value)} ticket`,
+                  `${numberFormat.format(value)} yêu cầu`,
                   "Số lượng",
                 ]}
-                contentStyle={{
-                  border: "1px solid #e5ebe5",
-                  borderRadius: 8,
-                  fontSize: 12,
-                }}
+                contentStyle={TOOLTIP_STYLE}
+                itemStyle={TOOLTIP_ITEM_STYLE}
               />
-              <Bar dataKey="count" radius={[0, 5, 5, 0]} maxBarSize={24}>
+              <Bar
+                dataKey="count"
+                radius={[0, 5, 5, 0]}
+                maxBarSize={24}
+                isAnimationActive={false}
+              >
                 {data.map((item) => (
                   <Cell key={item.label} fill={item.color} />
                 ))}

@@ -150,6 +150,35 @@ export const ticketService = {
     },
 
     /**
+     * Thêm nhân viên đồng hỗ trợ vào Ticket (Admin / Manager)
+     * Endpoint: POST /api/v1/tickets/:id/collaborators
+     */
+    async addCollaborator(ticketId, agentId) {
+        if (!ticketId || !agentId) {
+            throw new Error('Vui lòng chọn Ticket và Nhân viên đồng hỗ trợ');
+        }
+        const response = await api.post(
+            `/tickets/${encodeURIComponent(ticketId)}/collaborators`,
+            { agent_id: agentId },
+        );
+        return response.data || response;
+    },
+
+    /**
+     * Gỡ nhân viên đồng hỗ trợ khỏi Ticket (Admin / Manager)
+     * Endpoint: DELETE /api/v1/tickets/:id/collaborators/:userId
+     */
+    async removeCollaborator(ticketId, userId) {
+        if (!ticketId || !userId) {
+            throw new Error('Thiếu mã Ticket hoặc mã nhân viên');
+        }
+        const response = await api.delete(
+            `/tickets/${encodeURIComponent(ticketId)}/collaborators/${encodeURIComponent(userId)}`,
+        );
+        return response.data || response;
+    },
+
+    /**
      * Lấy lịch sử hội thoại gộp kênh của Ticket (Task 5.1 & 5.5)
      * Endpoint: GET /api/v1/tickets/:id/conversation
      */
@@ -169,14 +198,25 @@ export const ticketService = {
     async sendReply(id, payload = {}) {
         if (!id) throw new Error('Mã vé không được để trống');
         const content = typeof payload === 'string' ? payload : payload?.content;
-        if (!content || !String(content).trim()) {
-            throw new Error('Nội dung phản hồi không được để trống');
+        const attachmentUrl =
+            typeof payload === 'object' ? payload?.attachment_url?.trim() || undefined : undefined;
+        const trimmedContent = content ? String(content).trim() : '';
+        if (!trimmedContent && !attachmentUrl) {
+            throw new Error('Nội dung phản hồi hoặc tệp đính kèm không được để trống');
         }
         const body = {
-            content: String(content).trim(),
+            ...(trimmedContent ? { content: trimmedContent } : {}),
+            ...(attachmentUrl ? { attachment_url: attachmentUrl } : {}),
         };
         if (typeof payload === 'object' && payload?.is_ai_draft !== undefined) {
             body.is_ai_draft = Boolean(payload.is_ai_draft);
+        }
+        if (
+            typeof payload === 'object' &&
+            typeof payload?.reply_channel === 'string' &&
+            ['web', 'email', 'telegram'].includes(payload.reply_channel)
+        ) {
+            body.reply_channel = payload.reply_channel;
         }
         const response = await api.post(
             `/tickets/${encodeURIComponent(id)}/reply`,
@@ -221,6 +261,7 @@ export function watchTickets(params, onUpdate, onError) {
                 page: Number(response?.page ?? response?.data?.page ?? cleanParams.page ?? 1),
                 limit: Number(response?.limit ?? response?.data?.limit ?? cleanParams.limit ?? (items.length || 10)),
                 totalPages: Number(response?.totalPages ?? response?.data?.totalPages ?? 1),
+                tabCounts: response?.tab_counts ?? response?.data?.tab_counts ?? null,
             };
             if (!disposed) onUpdate(items, meta);
         } catch {
