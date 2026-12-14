@@ -58,3 +58,24 @@ coverage/
 
 # Personal local guides, proposals and scripts (not committed to GitHub)
 huongdan/
+
+# Runtime email sync state & legacy widget build folder
+backend/data/
+frontend/widget-dist/
+
+# Local git worktrees, review snapshots & backup archives
+.arch-edit/
+loc-sprint5-fixes/
+pr-9-merge/
+sprint5-phu-task-5.2/
+sprint6-local-fix/
+sprint6-review/
+tmp-review-*/
+giaodienhethong/
+giaodienhethong.zip
+Helpde_phuc_sprint6.zip
+*.inspect.ndjson
+*.visual-check.*.png
+
+# External partner storefront repository (demo only, managed separately)
+THUONGMAI-stage2/

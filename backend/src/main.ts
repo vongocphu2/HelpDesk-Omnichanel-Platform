@@ -23,14 +23,61 @@ async function bootstrap() {
 
   const configService = app.get(ConfigService);
   const port = configService.get<number>('port', 3000);
+  const nodeEnv = configService.get<string>('nodeEnv', 'development');
+  const isProduction = nodeEnv === 'production';
   const apiPrefix = configService.get<string>('apiPrefix', '/api/v1');
   const cleanPrefix = apiPrefix.replace(/^\/+/, '');
+  const frontendUrl = configService.get<string>('frontendUrl', 'http://localhost:5173');
+  const extraCorsOrigins = configService.get<string[]>('corsAllowedOrigins', []);
+  const enableSwagger = configService.get<boolean>('enableSwagger', !isProduction);
+  const trustProxy = configService.get<boolean>('trustProxy', true);
 
-  // 1. Cho phép Frontend React gọi API không bị lỗi CORS
-  app.enableCors({
-    origin: true,
-    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
-    credentials: true,
+  if (trustProxy) {
+    app.set('trust proxy', 1);
+  }
+
+  // 1. CORS phân luồng theo kiến trúc B2B Multi-tenant:
+  //    - Route Public Widget & Webform: cho phép origin động (credentials: false) vì TenantGuard
+  //      kiểm tra X-Site-Key + allowed_domains động theo từng doanh nghiệp trong DB.
+  //    - Route Staff/Admin: chỉ cho phép FRONTEND_URL + CORS_ALLOWED_ORIGINS (và localhost khi dev).
+  const allowedStaffOrigins = new Set(
+    [frontendUrl, ...extraCorsOrigins]
+      .map((item) => item.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
+  );
+  const publicEmbedPrefixes = [
+    `/${cleanPrefix}/integrations/widget`,
+    `/${cleanPrefix}/webform`,
+  ];
+  const isLocalDevOrigin = (origin: string) =>
+    !isProduction && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin);
+
+  app.enableCors((req, callback) => {
+    const reqPath = String((req as { path?: string; url?: string }).path || (req as { url?: string }).url || '');
+    const originHeader = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+    const isPublicEmbed = publicEmbedPrefixes.some((prefix) =>
+      reqPath.startsWith(prefix),
+    );
+
+    if (isPublicEmbed) {
+      callback(null, {
+        origin: true,
+        methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+        credentials: false,
+      });
+      return;
+    }
+
+    const allowed =
+      !originHeader ||
+      allowedStaffOrigins.has(originHeader) ||
+      isLocalDevOrigin(originHeader);
+
+    callback(null, {
+      origin: allowed,
+      methods: 'GET,HEAD,PUT,PATCH,POST,DELETE,OPTIONS',
+      credentials: allowed,
+    });
   });
 
   // 2. Thiết lập tiền tố toàn cục /api/v1
@@ -45,23 +92,27 @@ async function bootstrap() {
     }),
   );
 
-  // 4. Thiết lập Swagger OpenAPI (/api/docs)
-  const swaggerConfig = new DocumentBuilder()
-    .setTitle('HelpDesk+ Omnichannel AI API')
-    .setDescription('Hệ thống điều phối hỗ trợ khách hàng đa kênh tích hợp AI.')
-    .setVersion('1.0.0')
-    .addBearerAuth()
-    .build();
+  // 4. Thiết lập Swagger OpenAPI (/api/docs) — tắt ở production trừ khi ENABLE_SWAGGER=true
+  if (enableSwagger) {
+    const swaggerConfig = new DocumentBuilder()
+      .setTitle('HelpDesk+ Omnichannel AI API')
+      .setDescription('Hệ thống điều phối hỗ trợ khách hàng đa kênh tích hợp AI.')
+      .setVersion('1.0.0')
+      .addBearerAuth()
+      .build();
 
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('api/docs', app, document, {
-    customSiteTitle: 'HelpDesk+ API Documentation',
-  });
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('api/docs', app, document, {
+      customSiteTitle: 'HelpDesk+ API Documentation',
+    });
+  }
 
   await app.listen(port);
 
   logger.log(`🚀 Server chạy tại:      http://localhost:${port}/${cleanPrefix}`);
-  logger.log(`📑 Swagger UI tại:       http://localhost:${port}/api/docs`);
+  if (enableSwagger) {
+    logger.log(`📑 Swagger UI tại:       http://localhost:${port}/api/docs`);
+  }
   logger.log(`🩺 Health check tại:     http://localhost:${port}/${cleanPrefix}/health`);
 }
 
