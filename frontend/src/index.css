@@ -37,11 +37,9 @@
     cursor: pointer;
   }
   button:focus-visible,
-  a:focus-visible,
-  input:focus-visible,
-  select:focus-visible {
-    outline: 3px solid #a4d8c2;
-    outline-offset: 3px;
+  a:focus-visible {
+    outline: 2px solid #059669;
+    outline-offset: 2px;
   }
 }
 .app-shell {
@@ -2907,6 +2905,25 @@ tbody tr:hover td {
   font-size: 14px;
   font-weight: 400;
 }
+.auth-input-wrap input:focus,
+.auth-input-wrap input:focus-visible,
+.auth-input-wrap select:focus,
+.auth-input-wrap select:focus-visible,
+.queue-search input:focus,
+.queue-search input:focus-visible,
+.ticket-search input:focus,
+.ticket-search input:focus-visible,
+.help-search input:focus,
+.help-search input:focus-visible,
+.unified-queue-search input:focus,
+.unified-queue-search input:focus-visible,
+.unified-reply-composer textarea:focus,
+.unified-reply-composer textarea:focus-visible,
+.unified-reply-composer input:focus,
+.unified-reply-composer input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
 .auth-input-wrap input::placeholder {
   color: #a0aaa3;
 }
@@ -4686,9 +4703,14 @@ tbody tr:hover td {
   resize: vertical;
 }
 .settings-field input:focus,
+.settings-field input:focus-visible,
 .settings-field select:focus,
+.settings-field select:focus-visible,
 .settings-field textarea:focus,
-.settings-role-select-wrap select:focus {
+.settings-field textarea:focus-visible,
+.settings-role-select-wrap select:focus,
+.settings-role-select-wrap select:focus-visible {
+  outline: none;
   border-color: var(--hd-brand);
   box-shadow: 0 0 0 3px rgb(16 185 129 / 14%);
 }

@@ -6,9 +6,29 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
 } from "lucide-react";
 import api from "./services/api.js";
+
+const PLAN_PRICES_VND = {
+  plus: { monthly: 390000, yearly: 3744000 },
+  pro: { monthly: 990000, yearly: 9504000 },
+};
+
+function formatPlanLabel(tier) {
+  if (tier === "pro") return "Pro";
+  if (tier === "plus") return "Plus";
+  return "Free";
+}
+
+function buildRefCode(slug, tier) {
+  const clean = String(slug || "SHOP")
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, "")
+    .slice(0, 18);
+  return `HDP-${clean}-${String(tier || "PLUS").toUpperCase()}`;
+}
 
 function responseData(response) {
   return response?.data ?? response;
@@ -47,6 +67,9 @@ export default function WorkspaceSettings({ currentUser }) {
   const [notice, setNotice] = useState("");
   const [revealedApiKey, setRevealedApiKey] = useState("");
   const [copied, setCopied] = useState(false);
+  const [upgradeTier, setUpgradeTier] = useState("plus");
+  const [upgradeCycle, setUpgradeCycle] = useState("monthly");
+  const [requestingUpgrade, setRequestingUpgrade] = useState(false);
 
   const selectedShop = useMemo(
     () => shops.find((shop) => shop.tenant_id === selectedId) ?? null,
@@ -91,6 +114,7 @@ export default function WorkspaceSettings({ currentUser }) {
       name: selectedShop.name,
       slug: selectedShop.slug,
     }));
+    setUpgradeTier(selectedShop.plan_tier === "plus" ? "pro" : "plus");
   }, [selectedShop, creating]);
 
   const updateShop = (shop) => {
@@ -242,6 +266,37 @@ export default function WorkspaceSettings({ currentUser }) {
       setError(errorMessage(requestError) || "Không thể vô hiệu hóa Shop.");
     } finally {
       setSaving(false);
+    }
+  };
+
+  const submitUpgradeRequest = async (event) => {
+    event.preventDefault();
+    if (!selectedShop || requestingUpgrade) return;
+    setRequestingUpgrade(true);
+    setError("");
+    setNotice("");
+    try {
+      const result = responseData(
+        await api.post(`/tenants/${selectedShop.tenant_id}/upgrade-request`, {
+          plan_tier: upgradeTier,
+          billing_cycle: upgradeCycle,
+        }),
+      );
+      if (result?.tenant) {
+        updateShop(result.tenant);
+      }
+      const refCode =
+        result?.transfer_info?.reference_code ||
+        buildRefCode(selectedShop.slug, upgradeTier);
+      setNotice(
+        `Đã gửi yêu cầu nâng lên gói ${formatPlanLabel(upgradeTier)} (Mã đối soát: ${refCode}). Chủ nền tảng sẽ xác nhận và kích hoạt sớm nhất.`,
+      );
+    } catch (requestError) {
+      setError(
+        errorMessage(requestError) || "Không gửi được yêu cầu nâng cấp gói.",
+      );
+    } finally {
+      setRequestingUpgrade(false);
     }
   };
 
@@ -548,6 +603,191 @@ export default function WorkspaceSettings({ currentUser }) {
 
       {selectedShop && selectedShop.status === "active" && !creating && (
         <>
+          <section className="settings-card workspace-key-card">
+            <div className="settings-card-heading">
+              <div>
+                <h3>
+                  <Sparkles
+                    size={16}
+                    style={{ verticalAlign: "-2px", marginRight: 6, color: "#059669" }}
+                  />
+                  Gói dịch vụ &amp; Nâng cấp
+                </h3>
+                <p>
+                  Quản lý hạn mức nhân sự, kênh kết nối và tính năng AI của doanh nghiệp.
+                </p>
+              </div>
+              <span
+                className="workspace-shop-status status-active"
+                style={{ fontWeight: 700 }}
+              >
+                Gói {formatPlanLabel(selectedShop.plan_tier)}
+                {selectedShop.plan_tier !== "free"
+                  ? selectedShop.plan_billing_cycle === "yearly"
+                    ? " · Theo năm"
+                    : " · Theo tháng"
+                  : " · Miễn phí"}
+              </span>
+            </div>
+
+            {selectedShop.entitlements && (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(175px, 1fr))",
+                  gap: 10,
+                  marginBottom: 14,
+                  padding: 12,
+                  borderRadius: 10,
+                  background: "var(--bg-subtle, #f6faf7)",
+                  border: "1px solid var(--border-subtle, #e2ece6)",
+                  fontSize: 13,
+                }}
+              >
+                <div>
+                  <div style={{ color: "var(--text-muted, #5c7065)", fontSize: 12 }}>Nhân sự tối đa</div>
+                  <strong>
+                    {selectedShop.entitlements.maxStaff == null
+                      ? "Không giới hạn"
+                      : `${selectedShop.entitlements.maxStaff} tài khoản`}
+                  </strong>
+                </div>
+                <div>
+                  <div style={{ color: "var(--text-muted, #5c7065)", fontSize: 12 }}>Kho tri thức (KB)</div>
+                  <strong>
+                    {selectedShop.entitlements.maxKbArticles == null
+                      ? "Không giới hạn"
+                      : `${selectedShop.entitlements.maxKbArticles} bài`}
+                    {selectedShop.entitlements.allowKbUrlAndPdf ? " · URL & PDF" : " · Thủ công"}
+                  </strong>
+                </div>
+                <div>
+                  <div style={{ color: "var(--text-muted, #5c7065)", fontSize: 12 }}>Kênh hỗ trợ</div>
+                  <strong>
+                    {selectedShop.entitlements.allowEmailChannel &&
+                    selectedShop.entitlements.allowTelegramChannel
+                      ? "Web · Email · Telegram"
+                      : "Chỉ Web Chatbox"}
+                  </strong>
+                </div>
+                <div>
+                  <div style={{ color: "var(--text-muted, #5c7065)", fontSize: 12 }}>Tự động hóa &amp; AI RAG</div>
+                  <strong>
+                    {selectedShop.entitlements.allowCustomRagThreshold
+                      ? "Full + Tùy chỉnh Cosine"
+                      : selectedShop.entitlements.allowRoundRobin
+                        ? "Round-robin · Đồng hỗ trợ · API"
+                        : "AI mặc định (0.65)"}
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            {selectedShop.requested_plan_tier && (
+              <div
+                role="status"
+                style={{
+                  padding: "10px 12px",
+                  borderRadius: 10,
+                  background: "#fffbeb",
+                  border: "1px solid #f59e0b",
+                  color: "#78350f",
+                  fontSize: 13,
+                  marginBottom: 12,
+                }}
+              >
+                <strong>
+                  Đang chờ Chủ nền tảng duyệt nâng lên gói{" "}
+                  {formatPlanLabel(selectedShop.requested_plan_tier)} (
+                  {selectedShop.requested_billing_cycle === "yearly"
+                    ? "theo năm -20%"
+                    : "theo tháng"}
+                  )
+                </strong>
+                <div style={{ marginTop: 4 }}>
+                  Mã đối soát chuyển khoản:{" "}
+                  <code>
+                    {buildRefCode(selectedShop.slug, selectedShop.requested_plan_tier)}
+                  </code>{" "}
+                  · Số tiền:{" "}
+                  <strong>
+                    {(
+                      PLAN_PRICES_VND[selectedShop.requested_plan_tier]?.[
+                        selectedShop.requested_billing_cycle === "yearly"
+                          ? "yearly"
+                          : "monthly"
+                      ] ?? 0
+                    ).toLocaleString("vi-VN")}
+                    đ
+                  </strong>
+                </div>
+              </div>
+            )}
+
+            {!isPlatformAdmin && selectedShop.plan_tier !== "pro" && (
+              <form
+                onSubmit={submitUpgradeRequest}
+                style={{
+                  display: "flex",
+                  flexWrap: "wrap",
+                  alignItems: "flex-end",
+                  gap: 10,
+                }}
+              >
+                <label className="settings-field" style={{ minWidth: 160, margin: 0 }}>
+                  <span>Nâng lên gói</span>
+                  <select
+                    value={upgradeTier}
+                    onChange={(e) => setUpgradeTier(e.target.value)}
+                  >
+                    {selectedShop.plan_tier === "free" && (
+                      <option value="plus">Plus — 390.000đ/tháng</option>
+                    )}
+                    <option value="pro">Pro — 990.000đ/tháng</option>
+                  </select>
+                </label>
+
+                <label className="settings-field" style={{ minWidth: 160, margin: 0 }}>
+                  <span>Chu kỳ thanh toán</span>
+                  <select
+                    value={upgradeCycle}
+                    onChange={(e) => setUpgradeCycle(e.target.value)}
+                  >
+                    <option value="monthly">Theo tháng</option>
+                    <option value="yearly">Theo năm (giảm 20%)</option>
+                  </select>
+                </label>
+
+                <div style={{ flex: 1, minWidth: 200, fontSize: 12.5, color: "var(--text-muted, #4d6257)" }}>
+                  <div>
+                    Số tiền:{" "}
+                    <strong>
+                      {(
+                        PLAN_PRICES_VND[upgradeTier]?.[upgradeCycle] ?? 0
+                      ).toLocaleString("vi-VN")}
+                      đ
+                    </strong>{" "}
+                    · Nội dung CK:{" "}
+                    <code>{buildRefCode(selectedShop.slug, upgradeTier)}</code>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  className="settings-primary-button"
+                  disabled={requestingUpgrade}
+                >
+                  <Sparkles size={14} />{" "}
+                  {requestingUpgrade
+                    ? "Đang gửi..."
+                    : selectedShop.requested_plan_tier
+                      ? "Cập nhật yêu cầu nâng gói"
+                      : "Gửi yêu cầu nâng gói"}
+                </button>
+              </form>
+            )}
+          </section>
+
           <section className="settings-card workspace-key-card">
             <div className="settings-card-heading">
               <div>

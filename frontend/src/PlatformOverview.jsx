@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   Building2,
+  Check,
   Cpu,
   Database,
   Lock,
@@ -12,6 +13,7 @@ import {
   Settings,
   Unlock,
   Users,
+  X,
 } from "lucide-react";
 import api from "./services/api.js";
 import {
@@ -28,6 +30,18 @@ function unwrap(response) {
 function errorMessage(error) {
   const message = error?.response?.data?.message ?? error?.message;
   return Array.isArray(message) ? message.join(". ") : message;
+}
+
+function formatPlanLabel(tier) {
+  if (tier === "pro") return "Pro";
+  if (tier === "plus") return "Plus";
+  return "Free";
+}
+
+function planTone(tier) {
+  if (tier === "pro") return "success";
+  if (tier === "plus") return "info";
+  return "neutral";
 }
 
 export default function PlatformOverview({ currentUser, onOpenTenants }) {
@@ -83,6 +97,22 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
     }
   };
 
+  const updateTenantPlan = async (tenant, payload, successMessage) => {
+    if (busyId) return;
+    setBusyId(tenant.tenant_id);
+    setError("");
+    setNotice("");
+    try {
+      await api.patch(`/tenants/${tenant.tenant_id}/plan`, payload);
+      setNotice(successMessage);
+      await loadOverview();
+    } catch (err) {
+      setError(errorMessage(err) || "Không thể cập nhật gói dịch vụ.");
+    } finally {
+      setBusyId("");
+    }
+  };
+
   const allTenants = overview?.tenants ?? [];
   // Loại bỏ không gian gốc của chủ nền tảng — chỉ hiển thị & thống kê các doanh nghiệp khách hàng B2B
   const tenants = allTenants.filter(
@@ -95,6 +125,7 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
         total_tenants: tenants.length,
         active_tenants: tenants.filter((t) => t.status === "active").length,
         inactive_tenants: tenants.filter((t) => t.status !== "active").length,
+        pending_upgrades: tenants.filter((t) => Boolean(t.requested_plan_tier)).length,
         total_staff: tenants.reduce((sum, t) => sum + (t.staff_count ?? 0), 0),
         total_tickets: tenants.reduce(
           (sum, t) => sum + (t.ticket_count ?? 0),
@@ -143,6 +174,11 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
 
       <FeedbackBanner tone="success">{notice}</FeedbackBanner>
       <FeedbackBanner tone="danger">{error}</FeedbackBanner>
+      {summary?.pending_upgrades > 0 && (
+        <FeedbackBanner tone="warning">
+          Có {summary.pending_upgrades} doanh nghiệp đang chờ xác nhận nâng cấp gói dịch vụ. Kiểm tra đối soát chuyển khoản và bấm &ldquo;Duyệt nâng gói&rdquo; ngay trong bảng bên dưới.
+        </FeedbackBanner>
+      )}
 
       <section className="hd-stat-grid" aria-label="Chỉ số toàn nền tảng">
         <StatCard
@@ -240,6 +276,9 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
                 <tr>
                   <th scope="col">Doanh nghiệp</th>
                   <th scope="col" className="hd-col-status">
+                    Gói dịch vụ
+                  </th>
+                  <th scope="col" className="hd-col-status">
                     Trạng thái
                   </th>
                   <th scope="col" className="hd-col-num">
@@ -271,6 +310,22 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
                         </div>
                       </td>
                       <td className="hd-col-status">
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                          <StatusBadge tone={planTone(t.plan_tier)}>
+                            {formatPlanLabel(t.plan_tier)}
+                            {t.plan_tier !== "free" && t.plan_billing_cycle === "yearly"
+                              ? " · Năm"
+                              : ""}
+                          </StatusBadge>
+                          {t.requested_plan_tier && (
+                            <span style={{ fontSize: 11.5, fontWeight: 600, color: "#b45309" }}>
+                              Chờ duyệt → {formatPlanLabel(t.requested_plan_tier)} (
+                              {t.requested_billing_cycle === "yearly" ? "năm" : "tháng"})
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="hd-col-status">
                         <StatusBadge tone={isActive ? "success" : "danger"} dot>
                           {isActive ? "Đang hoạt động" : "Tạm khóa"}
                         </StatusBadge>
@@ -291,6 +346,65 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
                       </td>
                       <td className="hd-col-actions">
                         <div className="hd-row-actions">
+                          {t.requested_plan_tier && (
+                            <>
+                              <button
+                                type="button"
+                                className="primary-button"
+                                style={{ padding: "6px 10px", fontSize: 12.5 }}
+                                disabled={busyId === t.tenant_id}
+                                onClick={() =>
+                                  void updateTenantPlan(
+                                    t,
+                                    { action: "approve" },
+                                    `Đã xác nhận thanh toán & kích hoạt gói ${formatPlanLabel(t.requested_plan_tier)} cho "${t.name}".`,
+                                  )
+                                }
+                              >
+                                <Check size={14} aria-hidden="true" /> Duyệt nâng gói
+                              </button>
+                              <button
+                                type="button"
+                                className="workspace-secondary-button"
+                                disabled={busyId === t.tenant_id}
+                                onClick={() =>
+                                  void updateTenantPlan(
+                                    t,
+                                    { action: "reject" },
+                                    `Đã từ chối yêu cầu nâng gói của "${t.name}".`,
+                                  )
+                                }
+                                title="Từ chối yêu cầu nâng gói"
+                              >
+                                <X size={14} aria-hidden="true" /> Từ chối
+                              </button>
+                            </>
+                          )}
+                          <select
+                            aria-label={`Đổi gói dịch vụ của ${t.name}`}
+                            value={t.plan_tier || "free"}
+                            disabled={busyId === t.tenant_id}
+                            onChange={(event) => {
+                              const nextTier = event.target.value;
+                              if (nextTier === (t.plan_tier || "free")) return;
+                              void updateTenantPlan(
+                                t,
+                                { plan_tier: nextTier },
+                                `Đã chuyển "${t.name}" sang gói ${formatPlanLabel(nextTier)}.`,
+                              );
+                            }}
+                            style={{
+                              padding: "6px 8px",
+                              borderRadius: 8,
+                              border: "1px solid var(--border-subtle, #cbd5e1)",
+                              fontSize: 12.5,
+                              background: "#ffffff",
+                            }}
+                          >
+                            <option value="free">Gói Free</option>
+                            <option value="plus">Gói Plus</option>
+                            <option value="pro">Gói Pro</option>
+                          </select>
                           <button
                             type="button"
                             className="workspace-secondary-button"
