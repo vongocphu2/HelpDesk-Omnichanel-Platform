@@ -18,6 +18,7 @@ import AssignTicketModal from "./AssignTicketModal.jsx";
 import CustomerPortal from "./pages/CustomerPortal.jsx";
 import DemoStorefront from "./pages/DemoStorefront.jsx";
 import RegisterWorkspace from "./pages/RegisterWorkspace.jsx";
+import LandingPage from "./pages/LandingPage.jsx";
 import { FeedbackBanner } from "./components/ui/Primitives.jsx";
 import api from "./services/api.js";
 import {
@@ -5242,7 +5243,8 @@ function AuthPage({ mode, onLogin }) {
             {isRegister ? "Đã có tài khoản?" : "Chưa có tài khoản?"}{" "}
             <Link to={isRegister ? "/login" : "/register"}>
               {isRegister ? "Đăng nhập" : "Đăng ký ngay"}
-            </Link>
+            </Link>{" "}
+            · <Link to="/">Về trang chủ</Link>
           </p>
         </div>
       </main>
@@ -5252,7 +5254,9 @@ function AuthPage({ mode, onLogin }) {
 
 function App() {
   const [currentUser, setCurrentUser] = useState(null);
-  const [authChecking, setAuthChecking] = useState(true);
+  const [authChecking, setAuthChecking] = useState(() =>
+    Boolean(localStorage.getItem("token")),
+  );
   const [authCheckError, setAuthCheckError] = useState("");
   const location = useLocation();
   const routeNavigate = useNavigate();
@@ -5333,7 +5337,7 @@ function App() {
   }, []);
 
   useEffect(() => {
-    const publicPaths = ["/login", "/register", "/portal", "/customer-portal"];
+    const publicPaths = ["/landing", "/login", "/register", "/portal", "/customer-portal"];
 
     if (
       !currentUser ||
@@ -5461,10 +5465,16 @@ function App() {
         ? "Đăng nhập | HelpDesk+"
         : pathname === "/register"
           ? "Đăng ký | HelpDesk+"
-          : pathname.startsWith("/demo-storefront/")
-            ? "Cửa hàng mẫu | HelpDesk+"
-            : "HelpDesk+ | Tổng quan";
-  }, [pathname]);
+          : pathname === "/landing" || (pathname === "/" && !currentUser)
+            ? "HelpDesk+ | Nền tảng CSKH Đa kênh Tích hợp AI"
+            : pathname.startsWith("/demo-storefront/")
+              ? "Cửa hàng mẫu | HelpDesk+"
+              : "HelpDesk+ | Tổng quan";
+  }, [pathname, currentUser]);
+
+  if (pathname === "/landing") {
+    return <LandingPage isAuthenticated={Boolean(currentUser)} />;
+  }
 
   if (pathname === "/login") {
     return (
@@ -5535,6 +5545,9 @@ function App() {
   }
 
   if (!currentUser) {
+    if (pathname === "/") {
+      return <LandingPage isAuthenticated={false} />;
+    }
     return <Navigate to="/login" replace />;
   }
 

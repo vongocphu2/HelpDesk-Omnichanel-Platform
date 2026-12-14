@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   Logger,
   NotFoundException,
@@ -11,6 +12,11 @@ import type { Queue } from 'bullmq';
 import { DataSource, EntityManager, Repository } from 'typeorm';
 import { KnowledgeBase } from '../../database/entities/index.js';
 import { withTenant } from '../../database/with-tenant.js';
+import {
+  assertPlanFeature,
+  getPlanEntitlements,
+  getTenantPlanTier,
+} from '../../common/plans/plan-entitlements.js';
 import type {
   CreateKnowledgeBaseDto,
   UpdateKnowledgeBaseDto,
@@ -210,6 +216,12 @@ export class KnowledgeBaseService {
     tenantId: string,
     threshold: number,
   ): Promise<{ rag_similarity_threshold: number }> {
+    await assertPlanFeature(
+      this.getDataSource(),
+      tenantId,
+      'allowCustomRagThreshold',
+      'Tùy chỉnh ngưỡng Cosine Similarity RAG là tính năng dành riêng cho gói Pro. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+    );
     const safe = clampThreshold(threshold);
     await this.getDataSource().query(
       `UPDATE public.tenants SET rag_similarity_threshold = $1 WHERE tenant_id = $2`,
@@ -612,6 +624,25 @@ export class KnowledgeBaseService {
     tenantId: string,
     dto: CreateKnowledgeBaseDto,
   ): Promise<KnowledgeBase> {
+    const planTier = await getTenantPlanTier(this.getDataSource(), tenantId);
+    const entitlements = getPlanEntitlements(planTier);
+    if (entitlements.maxKbArticles !== null) {
+      const countRows: Array<{ cnt?: string }> = await withTenant(
+        this.getDataSource(),
+        tenantId,
+        (manager) =>
+          manager.query(
+            `SELECT COUNT(*)::text AS cnt FROM public.knowledge_base WHERE tenant_id = $1`,
+            [tenantId],
+          ),
+      ).catch(() => []);
+      if (Number(countRows[0]?.cnt ?? 0) >= entitlements.maxKbArticles) {
+        throw new ForbiddenException(
+          `Gói ${entitlements.label} giới hạn tối đa ${entitlements.maxKbArticles} bài tri thức. Vui lòng nâng cấp lên gói Plus hoặc Pro để mở rộng kho tri thức.`,
+        );
+      }
+    }
+
     const title = dto.title.trim().normalize('NFC');
     const content = dto.content.trim().normalize('NFC');
     const keywords = normalizeKeywords(dto.keywords, title, content);
@@ -748,6 +779,12 @@ export class KnowledgeBaseService {
     tenantId: string,
     dto: UploadKnowledgeFileDto,
   ): Promise<KnowledgeBase> {
+    await assertPlanFeature(
+      this.getDataSource(),
+      tenantId,
+      'allowKbUrlAndPdf',
+      'Tải lên file tài liệu (.pdf/.md/.txt) tự động vector hóa thuộc gói Plus trở lên. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+    );
     const cleanBase64 = dto.content_base64.replace(/^data:[^;]+;base64,/, '').trim();
     const buffer = Buffer.from(cleanBase64, 'base64');
     if (buffer.length === 0) {
@@ -803,6 +840,12 @@ export class KnowledgeBaseService {
     imported_count: number;
     articles: KnowledgeBase[];
   }> {
+    await assertPlanFeature(
+      this.getDataSource(),
+      tenantId,
+      'allowKbUrlAndPdf',
+      'Quét URL website tự động nạp Kho tri thức thuộc gói Plus trở lên. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+    );
     const rootPage = await safeFetchHtml(rawUrl);
     const rootUrl = rootPage.finalUrl;
     const allSections: ExtractedKbSection[] = extractSectionsFromHtml(

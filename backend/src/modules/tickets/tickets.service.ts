@@ -7,6 +7,7 @@ import type { Queue } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { withTenant } from '../../database/with-tenant.js';
+import { assertPlanFeature } from '../../common/plans/plan-entitlements.js';
 import { AI_JOB_TRIAGE, AI_QUEUE_NAME } from '../ai/ai.constants.js';
 
 import {
@@ -1368,6 +1369,14 @@ export class TicketsService {
     allowReassign = false,
     tenantId?: string,
   ): Promise<Ticket> {
+    if (tenantId) {
+      await assertPlanFeature(
+        this.ticketRepo.manager?.dataSource,
+        tenantId,
+        'allowRoundRobin',
+        'Phân công tự động Round-robin thuộc gói Plus trở lên. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+      );
+    }
     let ticket: Ticket;
     let previousAssignedAgentId: string | null = null;
     if (tenantId && this.ticketRepo.manager?.dataSource) {
@@ -1503,6 +1512,12 @@ export class TicketsService {
     addedBy: string | null,
     tenantId: string,
   ): Promise<Ticket> {
+    await assertPlanFeature(
+      this.ticketRepo.manager?.dataSource,
+      tenantId,
+      'allowCollaborators',
+      'Thêm nhân viên đồng hỗ trợ (Collaborator) thuộc gói Plus trở lên. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+    );
     const updated = await withTenant(
       this.ticketRepo.manager.dataSource,
       tenantId,

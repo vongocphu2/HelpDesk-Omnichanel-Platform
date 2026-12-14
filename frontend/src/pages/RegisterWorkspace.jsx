@@ -25,13 +25,28 @@ function makeSlug(value) {
     .replace(/^-|-$/g, "");
 }
 
+const REGISTER_PLANS = [
+  { tier: "free", label: "Free", priceMonthly: 0, priceYearly: 0, hint: "2 NV · Web · 5 KB" },
+  { tier: "plus", label: "Plus", priceMonthly: 390000, priceYearly: 312000, hint: "10 NV · 3 kênh · 50 KB" },
+  { tier: "pro", label: "Pro", priceMonthly: 990000, priceYearly: 792000, hint: "Không giới hạn · RAG tùy chỉnh" },
+];
+
 export default function RegisterWorkspace() {
+  const params =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const initialEmail = params?.get("email")?.trim() || "";
+  const rawPlan = params?.get("plan")?.trim().toLowerCase();
+  const initialPlan = ["free", "plus", "pro"].includes(rawPlan) ? rawPlan : "free";
+  const initialCycle = params?.get("cycle") === "yearly" ? "yearly" : "monthly";
+
   const [form, setForm] = useState({
     name: "",
     slug: "",
     admin_full_name: "",
-    admin_email: "",
+    admin_email: initialEmail,
     admin_password: "",
+    requested_plan_tier: initialPlan,
+    requested_billing_cycle: initialCycle,
   });
   const [slugTouched, setSlugTouched] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -53,13 +68,18 @@ export default function RegisterWorkspace() {
     setSubmitting(true);
     setError("");
     try {
-      const response = await api.post("/tenants/register", {
+      const payload = {
         name: form.name.trim(),
         slug: form.slug.trim(),
         admin_full_name: form.admin_full_name.trim() || undefined,
         admin_email: form.admin_email.trim().toLowerCase(),
         admin_password: form.admin_password,
-      });
+      };
+      if (form.requested_plan_tier !== "free") {
+        payload.requested_plan_tier = form.requested_plan_tier;
+        payload.requested_billing_cycle = form.requested_billing_cycle;
+      }
+      const response = await api.post("/tenants/register", payload);
       setCreated(response?.data?.data ?? response?.data ?? null);
     } catch (err) {
       const msg = err?.response?.data?.message || err?.message || "Đăng ký thất bại.";
@@ -138,8 +158,33 @@ export default function RegisterWorkspace() {
                   <code>{created.admin_user?.email || form.admin_email}</code>
                 </div>
                 <div className="register-success-meta">
-                  Site Key: <code>{created.tenant?.site_key}</code>
+                  Site Key: <code>{created.tenant?.site_key}</code> · Gói hiện tại:{" "}
+                  <strong>{(created.tenant?.plan_tier || "free").toUpperCase()}</strong>
                 </div>
+                {created.tenant?.requested_plan_tier && (
+                  <div
+                    className="register-success-meta"
+                    style={{
+                      marginTop: 8,
+                      paddingTop: 8,
+                      borderTop: "1px dashed rgba(5, 150, 105, 0.35)",
+                    }}
+                  >
+                    <strong>
+                      Yêu cầu nâng lên gói {created.tenant.requested_plan_tier.toUpperCase()} (
+                      {created.tenant.requested_billing_cycle === "yearly" ? "trả năm -20%" : "theo tháng"}) đã được ghi nhận.
+                    </strong>
+                    <div>
+                      Nội dung đối soát chuyển khoản:{" "}
+                      <code>
+                        {`HDP-${(created.tenant.slug || "").toUpperCase().slice(0, 18)}-${created.tenant.requested_plan_tier.toUpperCase()}`}
+                      </code>
+                    </div>
+                    <div>
+                      Bạn có thể đăng nhập dùng ngay gói Free trong lúc Chủ nền tảng xác nhận kích hoạt.
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -168,6 +213,82 @@ export default function RegisterWorkspace() {
                   {error}
                 </p>
               )}
+
+              <div className="auth-field">
+                <span>Chọn gói dịch vụ khởi tạo</span>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+                  {REGISTER_PLANS.map((plan) => {
+                    const active = form.requested_plan_tier === plan.tier;
+                    const price =
+                      form.requested_billing_cycle === "yearly"
+                        ? plan.priceYearly
+                        : plan.priceMonthly;
+                    return (
+                      <button
+                        key={plan.tier}
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({ ...prev, requested_plan_tier: plan.tier }))
+                        }
+                        style={{
+                          textAlign: "left",
+                          padding: "10px 11px",
+                          borderRadius: 10,
+                          border: active ? "2px solid #059669" : "1px solid #d5e2da",
+                          background: active ? "#eefaf3" : "#ffffff",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, fontSize: 13.5, color: "#0f241b" }}>
+                          {plan.label}{" "}
+                          <span style={{ color: "#047857", fontWeight: 600 }}>
+                            {price === 0 ? "· 0đ" : `· ${Math.round(price / 1000)}k`}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 11.5, color: "#4c6358", marginTop: 2 }}>
+                          {plan.hint}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+                {form.requested_plan_tier !== "free" && (
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                      marginTop: 6,
+                      fontSize: 12,
+                      color: "#355043",
+                    }}
+                  >
+                    <span>
+                      Workspace khởi chạy ngay gói Free và gửi yêu cầu nâng cấp cho Chủ nền tảng.
+                    </span>
+                    <select
+                      aria-label="Chu kỳ thanh toán"
+                      value={form.requested_billing_cycle}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          requested_billing_cycle: e.target.value,
+                        }))
+                      }
+                      style={{
+                        padding: "4px 8px",
+                        borderRadius: 8,
+                        border: "1px solid #cbd9d1",
+                        fontSize: 12,
+                      }}
+                    >
+                      <option value="monthly">Theo tháng</option>
+                      <option value="yearly">Theo năm (-20%)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
 
               <label className="auth-field" htmlFor="regName">
                 <span>Tên doanh nghiệp</span>
@@ -271,7 +392,8 @@ export default function RegisterWorkspace() {
               </button>
 
               <p className="auth-switch">
-                Đã có tài khoản doanh nghiệp? <Link to="/login">Đăng nhập ngay</Link>
+                Đã có tài khoản doanh nghiệp? <Link to="/login">Đăng nhập ngay</Link> ·{" "}
+                <Link to="/">Về trang chủ</Link>
               </p>
             </form>
           )}

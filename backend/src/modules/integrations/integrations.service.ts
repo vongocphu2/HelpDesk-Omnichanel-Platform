@@ -5,6 +5,7 @@ import {
   encryptChannelConfigSecrets,
 } from '../../common/crypto/channel-secrets.util.js';
 import { withTenant } from '../../database/with-tenant.js';
+import { assertPlanFeature } from '../../common/plans/plan-entitlements.js';
 import { TicketsService } from '../tickets/tickets.service.js';
 import { TicketsGateway } from '../tickets/tickets.gateway.js';
 import type { CreateTicketDto } from '../tickets/dto/create-ticket.dto.js';
@@ -630,6 +631,12 @@ export class IntegrationsService {
   }
 
   async sync(tenantId: string, dto: SyncOrderDto): Promise<SyncOrderResult> {
+    await assertPlanFeature(
+      this.dataSource,
+      tenantId,
+      'allowOrderApiSync',
+      'Đồng bộ đơn hàng qua API Key yêu cầu gói Plus hoặc Pro. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+    );
     return withTenant(this.dataSource, tenantId, async (manager) => {
       const rows: SyncOrderResult[] = await manager.query(
         `
@@ -697,6 +704,21 @@ export class IntegrationsService {
     dto: UpsertChannelDto,
     channelId?: string,
   ) {
+    if (dto.channel_type === 'email') {
+      await assertPlanFeature(
+        this.dataSource,
+        tenantId,
+        'allowEmailChannel',
+        'Tích hợp kênh Email IMAP/SMTP thuộc gói Plus trở lên. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+      );
+    } else if (dto.channel_type === 'telegram') {
+      await assertPlanFeature(
+        this.dataSource,
+        tenantId,
+        'allowTelegramChannel',
+        'Tích hợp kênh Telegram Bot thuộc gói Plus trở lên. Vui lòng nâng cấp gói trong Cài đặt Doanh nghiệp.',
+      );
+    }
     return withTenant(this.dataSource, tenantId, async (manager) => {
       let existing: ChannelRow | undefined;
 
