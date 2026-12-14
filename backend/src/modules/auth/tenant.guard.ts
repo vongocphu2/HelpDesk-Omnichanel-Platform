@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
+  ForbiddenException,
   Injectable,
+  Optional,
   UnauthorizedException,
   type CanActivate,
   type ExecutionContext,
@@ -8,8 +10,13 @@ import {
 import { Reflector } from '@nestjs/core';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Request } from 'express';
-import { Repository } from 'typeorm';
+import { DataSource, Repository } from 'typeorm';
 import { Tenant } from '../../database/entities/tenant.entity.js';
+import { withTenant } from '../../database/with-tenant.js';
+import {
+  isOriginAllowed,
+  parseAllowedDomains,
+} from '../integrations/widget-security.util.js';
 import {
   TENANT_ACCESS,
   type TenantAccessMode,
@@ -25,6 +32,7 @@ export class TenantGuard implements CanActivate {
     private readonly reflector: Reflector,
     @InjectRepository(Tenant)
     private readonly tenants: Repository<Tenant>,
+    @Optional() private readonly dataSource?: DataSource,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -52,6 +60,17 @@ export class TenantGuard implements CanActivate {
 
       if (!tenant) {
         throw new UnauthorizedException('X-Site-Key không hợp lệ hoặc cửa hàng đã bị vô hiệu hóa');
+      }
+
+      // Kiểm tra Origin theo Allowed Domains của kênh Web Widget
+      if (this.dataSource) {
+        const origin = request.get('origin') ?? request.get('referer');
+        const allowedDomains = await this.loadAllowedDomains(tenant.tenant_id);
+        if (!isOriginAllowed(origin, allowedDomains)) {
+          throw new ForbiddenException(
+            'Domain hiện tại không nằm trong danh sách Allowed Domains của doanh nghiệp.',
+          );
+        }
       }
 
       request.tenantId = tenant.tenant_id;
@@ -82,5 +101,25 @@ export class TenantGuard implements CanActivate {
     }
 
     throw new UnauthorizedException('Chế độ xác thực cửa hàng không được hỗ trợ');
+  }
+
+  private async loadAllowedDomains(tenantId: string): Promise<string[]> {
+    if (!this.dataSource) return [];
+    try {
+      const rows: Array<{ config_json: string | null }> = await withTenant(
+        this.dataSource,
+        tenantId,
+        (manager) =>
+          manager.query(
+            `SELECT config_json FROM public.channels WHERE tenant_id = $1 AND channel_type = 'web' LIMIT 1`,
+            [tenantId],
+          ),
+      );
+      if (!rows[0]?.config_json) return [];
+      const parsed = JSON.parse(rows[0].config_json) as Record<string, unknown>;
+      return parseAllowedDomains(parsed.allowed_domains);
+    } catch {
+      return [];
+    }
   }
 }

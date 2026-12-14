@@ -19,4 +19,7 @@ export class Tenant {
 
     @Column({ type: 'varchar', length: 20, default: 'active' })
     status!: string;
+
+    @Column({ type: 'double precision', default: 0.65 })
+    rag_similarity_threshold!: number;
 }

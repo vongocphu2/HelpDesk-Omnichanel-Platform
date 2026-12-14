@@ -6,6 +6,7 @@ import { Channel } from './channel.entity.js';
 import { SlaPolicy } from './sla-policy.entity.js';
 import { TicketMessage } from './ticket-message.entity.js';
 import { TicketStatusHistory } from './ticket-status-history.entity.js';
+import { TicketCollaborator } from './ticket-collaborator.entity.js';
 
 @Entity('tickets')
 export class Ticket {
@@ -101,6 +102,40 @@ export class Ticket {
     @Column({ type: 'text', nullable: true })
     ai_draft_reply: string | null;
 
+    @Column({ type: 'boolean', default: false })
+    ai_auto_reply_paused: boolean;
+
+    @Column({ type: 'smallint', nullable: true })
+    csat_rating: number | null;
+
+    @Column({ type: 'text', nullable: true })
+    csat_feedback: string | null;
+
+    @Column({ type: 'timestamptz', nullable: true })
+    csat_rated_at: Date | null;
+
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    last_active_channel: string | null; // web | email | telegram
+
+    // === CÁC TRƯỜNG AUDIT RAG VECTOR & COSINE SIMILARITY ===
+    @Column({ type: 'varchar', length: 20, nullable: true })
+    rag_mode: string | null; // 'vector' | 'keyword' | 'none'
+
+    @Column({ type: 'double precision', nullable: true })
+    rag_top_score: number | null;
+
+    @Column({ type: 'double precision', nullable: true })
+    rag_threshold_used: number | null;
+
+    @Column({ type: 'jsonb', nullable: true })
+    rag_matched_chunks: Array<{
+      chunk_id: string;
+      kb_id: string;
+      title: string;
+      score: number;
+      used: boolean;
+    }> | null;
+
 
     @ManyToOne(() => User, (user) => user.created_tickets, { onDelete: 'RESTRICT' })
     @JoinColumn({ name: 'customer_id' })
@@ -127,4 +162,7 @@ export class Ticket {
 
     @OneToMany(() => TicketStatusHistory, (history) => history.ticket)
     status_history: Relation<TicketStatusHistory>[];
+
+    @OneToMany(() => TicketCollaborator, (collab) => collab.ticket)
+    collaborators?: Relation<TicketCollaborator>[];
 }
