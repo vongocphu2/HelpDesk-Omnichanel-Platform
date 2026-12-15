@@ -18,6 +18,22 @@ describe('Widget security & channel secrets encryption', () => {
     expect(isOriginAllowed('https://evil-novatech.vn', allowed)).toBe(false);
   });
 
+  it('khi requireAllowedDomains=true sẽ chặn domain ngoài chưa khai báo nhưng vẫn cho phép FRONTEND_URL', () => {
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const opts = {
+        requireAllowedDomains: true,
+        trustedOrigins: ['https://helpdesk.example.com'],
+      };
+      expect(isOriginAllowed('https://helpdesk.example.com', [], opts)).toBe(true);
+      expect(isOriginAllowed('https://spam-site.evil', [], opts)).toBe(false);
+      expect(isOriginAllowed(undefined, [], opts)).toBe(false);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+  });
+
   it('ký và xác thực visitor_token đúng tenant/ticket/customer và từ chối token giả', async () => {
     const secret = 'a'.repeat(64);
     const token = await signVisitorToken(

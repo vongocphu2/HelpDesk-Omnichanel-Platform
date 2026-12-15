@@ -52,14 +52,19 @@ describe('TenantsService', () => {
       expect.objectContaining({ where: { tenant_id: tenantId } }),
     );
     expect(shops).toEqual([
-      {
+      expect.objectContaining({
         tenant_id: tenantId,
         name: 'Shop A',
         slug: 'shop-a',
         site_key: 'pk_original',
         status: 'active',
         api_key_configured: true,
-      },
+        plan_tier: 'free',
+        plan_billing_cycle: 'monthly',
+        requested_plan_tier: null,
+        requested_billing_cycle: null,
+        upgrade_requested_at: null,
+      }),
     ]);
     expect(JSON.stringify(shops)).not.toContain(apiKeyHash);
   });

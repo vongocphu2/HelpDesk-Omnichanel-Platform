@@ -11,6 +11,7 @@
     "db:clean": "node scripts/clean-db.mjs",
     "migration:show": "node node_modules/typeorm/cli.js migration:show -d dist/database/data-source.js",
     "migration:run": "node node_modules/typeorm/cli.js migration:run -d dist/database/data-source.js",
+    "seed:prod": "node scripts/seed-production.mjs",
     "ai:smoke": "node scripts/test-ai-triage.mjs",
     "ai:retry": "node scripts/retry-ai-triage.mjs",
     "ai:check": "node scripts/check-ai-provider.mjs",

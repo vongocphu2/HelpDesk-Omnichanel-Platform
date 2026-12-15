@@ -66,7 +66,15 @@ export class TenantGuard implements CanActivate {
       if (this.dataSource) {
         const origin = request.get('origin') ?? request.get('referer');
         const allowedDomains = await this.loadAllowedDomains(tenant.tenant_id);
-        if (!isOriginAllowed(origin, allowedDomains)) {
+        const trustedOrigins = process.env.FRONTEND_URL
+          ? [process.env.FRONTEND_URL]
+          : [];
+        if (
+          !isOriginAllowed(origin, allowedDomains, {
+            requireAllowedDomains: process.env.REQUIRE_ALLOWED_DOMAINS === 'true',
+            trustedOrigins,
+          })
+        ) {
           throw new ForbiddenException(
             'Domain hiện tại không nằm trong danh sách Allowed Domains của doanh nghiệp.',
           );

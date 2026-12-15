@@ -4,16 +4,19 @@ export default () => {
     const provider = process.env.LLM_PROVIDER || 'openai';
 
     const dbPassword = process.env.DB_PASSWORD?.trim();
-    if (isProduction && (!dbPassword || dbPassword === 'postgres')) {
+    if (
+        isProduction &&
+        (!dbPassword || dbPassword === 'postgres' || dbPassword === 'helpdesk_app_pass')
+    ) {
         throw new Error(
-            'Production bắt buộc cấu hình DB_PASSWORD mạnh (không được để trống hoặc dùng mặc định "postgres").',
+            'Production bắt buộc cấu hình DB_PASSWORD mạnh (không được dùng "postgres" hoặc "helpdesk_app_pass").',
         );
     }
 
     const jwtSecret = process.env.JWT_SECRET?.trim();
-    if (isProduction && (!jwtSecret || jwtSecret.length < 16)) {
+    if (isProduction && (!jwtSecret || !/^[0-9a-f]{64}$/i.test(jwtSecret))) {
         throw new Error(
-            'Production bắt buộc cấu hình JWT_SECRET tối thiểu 16 ký tự.',
+            'Production bắt buộc cấu hình JWT_SECRET là chuỗi hex 64 ký tự (openssl rand -hex 32).',
         );
     }
 

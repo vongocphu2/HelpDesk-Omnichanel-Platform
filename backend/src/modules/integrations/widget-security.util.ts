@@ -97,23 +97,45 @@ export function parseAllowedDomains(raw: unknown): string[] {
 
 /**
  * Kiểm tra Origin của trình duyệt có nằm trong Allowed Domains của doanh nghiệp không.
- * - Nếu doanh nghiệp chưa cấu hình allowed_domains (rỗng): cho phép mọi origin (tương thích ngược).
+ * - Các origin tin cậy của chính nền tảng (FRONTEND_URL cho /portal) luôn được cho phép.
+ * - Nếu doanh nghiệp chưa cấu hình allowed_domains (rỗng):
+ *   - Nếu requireAllowedDomains = true (production): chặn các website ngoài, buộc khai báo domain.
+ *   - Mặc định (dev/tương thích ngược): cho phép mọi origin.
  * - Nếu đã cấu hình allowed_domains:
- *   - Nếu có Origin header: bắt buộc phải khớp danh sách.
+ *   - Nếu có Origin header: bắt buộc phải khớp danh sách (hoặc trustedOrigins).
  *   - Nếu không có Origin header: chỉ cho phép trong môi trường test (supertest), còn lại chặn.
  */
 export function isOriginAllowed(
   originHeader: string | undefined,
   allowedDomains: string[],
+  options?: {
+    requireAllowedDomains?: boolean;
+    trustedOrigins?: string[];
+  },
 ): boolean {
-  if (!allowedDomains.length) return true;
-
   const rawOrigin = originHeader?.trim();
+  const normalizedOrigin = rawOrigin ? normalizeOrigin(rawOrigin) : null;
+
+  if (normalizedOrigin && options?.trustedOrigins?.length) {
+    for (const trusted of options.trustedOrigins) {
+      const normalizedTrusted = normalizeOrigin(trusted);
+      if (normalizedTrusted && normalizedOrigin === normalizedTrusted) {
+        return true;
+      }
+    }
+  }
+
+  if (!allowedDomains.length) {
+    if (options?.requireAllowedDomains && process.env.NODE_ENV !== 'test') {
+      return false;
+    }
+    return true;
+  }
+
   if (!rawOrigin) {
     return process.env.NODE_ENV === 'test';
   }
 
-  const normalizedOrigin = normalizeOrigin(rawOrigin);
   if (!normalizedOrigin) return false;
 
   let originHost = '';
