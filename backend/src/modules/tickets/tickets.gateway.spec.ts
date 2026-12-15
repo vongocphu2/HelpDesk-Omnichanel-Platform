@@ -35,12 +35,12 @@ describe('TicketsGateway', () => {
     authService.authenticate.mockReturnValueOnce(new Promise(resolve => { authenticate = resolve; }));
     const client = { id: 'socket', handshake: {auth:{token:'token'},query:{},headers:{}}, data:{}, join:vi.fn(), disconnect:vi.fn() };
     const pending = gateway.handleConnection(client as never);
-    gateway.handleJoinTicket(client as never, {ticket_id:'test'});
+    await gateway.handleJoinTicket(client as never, {ticket_id:'test'});
     expect(client.join).not.toHaveBeenCalled();
     authenticate({user_id:'agent', role:'agent'});
     await pending;
     expect(client.join).toHaveBeenCalledWith('inbox');
-    gateway.handleJoinTicket(client as never, {ticket_id:'test'});
+    await gateway.handleJoinTicket(client as never, {ticket_id:'test'});
     expect(client.join).toHaveBeenCalledWith('ticket:test');
   });
 
@@ -123,7 +123,7 @@ describe('TicketsGateway', () => {
     );
   });
 
-  it('handleJoinTicket cho client vào đúng room', () => {
+  it('handleJoinTicket cho client vào đúng room', async () => {
     // Client gửi event join:ticket → server cho socket vào room tương ứng
     // để nhận các sự kiện realtime của ticket đó
     const { gateway } = setup();
@@ -131,7 +131,7 @@ describe('TicketsGateway', () => {
     const joinMock = vi.fn();
     const client = { id: 'socket-001', data: { user: { role: 'agent' } }, join: joinMock } as never;
 
-    gateway.handleJoinTicket(client, { ticket_id: 'ticket-uuid-004' });
+    await gateway.handleJoinTicket(client, { ticket_id: 'ticket-uuid-004' });
 
     expect(joinMock).toHaveBeenCalledWith('ticket:ticket-uuid-004');
   });
@@ -290,7 +290,7 @@ describe('TicketsGateway', () => {
     expect(client.join).toHaveBeenCalledWith('widget:TK-9001');
 
     // Widget không có client.data.user nên không được phép join:ticket
-    gateway.handleJoinTicket(client as never, { ticket_id: 'other-ticket' });
+    await gateway.handleJoinTicket(client as never, { ticket_id: 'other-ticket' });
     expect(client.join).not.toHaveBeenCalledWith('ticket:other-ticket');
 
     gateway.emitNewMessage({

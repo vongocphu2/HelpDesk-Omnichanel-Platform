@@ -9,6 +9,7 @@ import {
   ValidationPipe,
 } from '@nestjs/common';
 import { ApiHeader, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { TenantAccess } from '../auth/tenant-access.decorator.js';
 import { TenantGuard, type TenantRequest } from '../auth/tenant.guard.js';
 import { CreateTicketDto } from '../tickets/dto/create-ticket.dto.js';
@@ -24,7 +25,8 @@ export class WebformController {
   @Post('submit')
   @HttpCode(HttpStatus.CREATED)
   @TenantAccess('site-key')
-  @UseGuards(TenantGuard)
+  @UseGuards(ThrottlerGuard, TenantGuard)
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   @ApiHeader({ name: 'X-Site-Key', required: true })
   @ApiOperation({
     summary: 'Tiếp nhận yêu cầu hỗ trợ từ Web Form',

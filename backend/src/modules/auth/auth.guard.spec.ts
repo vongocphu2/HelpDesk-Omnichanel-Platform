@@ -14,6 +14,7 @@ function setup(authorization?: string) {
 
     const user: AuthUser = {
         user_id: '11111111-1111-4111-8111-111111111111',
+        tenant_id: '22222222-2222-4222-8222-222222222222',
         full_name: 'Test Agent',
         email: 'agent@example.com',
         role: 'agent',

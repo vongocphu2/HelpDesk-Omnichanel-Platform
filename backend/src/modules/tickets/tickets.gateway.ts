@@ -105,7 +105,12 @@ export class TicketsGateway implements OnGatewayConnection, OnGatewayDisconnect 
             allowedDomains = [];
           }
         }
-        if (!isOriginAllowed(originHeader, allowedDomains)) {
+        if (
+          !isOriginAllowed(originHeader, allowedDomains, {
+            requireAllowedDomains: process.env.REQUIRE_ALLOWED_DOMAINS === 'true',
+            trustedOrigins: process.env.FRONTEND_URL ? [process.env.FRONTEND_URL] : [],
+          })
+        ) {
           this.logger.warn(
             `[WS] Chặn Widget ${client.id} từ origin không hợp lệ: ${originHeader ?? 'none'}`,
           );

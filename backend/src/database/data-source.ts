@@ -25,6 +25,7 @@ import { AddOmnichannelMessageSource1796800000000 } from './migrations/179680000
 import { AddTicketCollaborators1797200000000 } from './migrations/1797200000000-AddTicketCollaborators.js';
 import { AddRagVectorChunksAndAudit1797300000000 } from './migrations/1797300000000-AddRagVectorChunksAndAudit.js';
 import { AddTenantPlanTiers1797400000000 } from './migrations/1797400000000-AddTenantPlanTiers.js';
+import { EnsureCoreRoles1797500000000 } from './migrations/1797500000000-EnsureCoreRoles.js';
 import { CreateInitialSchema1793000000000 } from './migrations/1793000000000-CreateInitialSchema.js';
 
 await ConfigModule.forRoot({
@@ -84,5 +85,6 @@ export default new DataSource({
       AddTicketCollaborators1797200000000,
       AddRagVectorChunksAndAudit1797300000000,
       AddTenantPlanTiers1797400000000,
+      EnsureCoreRoles1797500000000,
     ],
 });
