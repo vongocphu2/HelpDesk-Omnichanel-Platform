@@ -12,12 +12,14 @@
 
 Điểm khác biệt cốt lõi của **HelpDesk+** là việc tích hợp sâu **2 tính năng Trí tuệ nhân tạo (AI Engine)** vào quy trình vận hành dịch vụ khách hàng:
 
-1. **Phân tích Cảm xúc & Phát hiện Mức độ Cấp bách (AI Sentiment & Urgency Analysis)**:
-   * AI tự động quét nội dung tin nhắn đến từ mọi kênh, nhận diện sắc thái cảm xúc (*Tức giận / Bực bội / Bình thường / Hài lòng*) và phát hiện các từ khóa cấp bách (*"gấp", "lỗi nghiêm trọng", "không vào được", "hỏng hệ thống"*).
-   * **Cơ chế tự động nâng độ ưu tiên (Priority Bump)**: Tự động nâng ticket lên mức cao nhất (`Urgent`), gắn nhãn cảnh báo đỏ và đẩy lên đầu danh sách chờ xử lý nhằm giải quyết kịp thời, ngăn ngừa vi phạm SLA.
+1. **Phân tích Cảm xúc, Mức độ Cấp bách & Trả lời Tự động bằng Vector RAG (AI Triage + RAG 768d)**:
+   * AI tự động quét nội dung tin nhắn đến từ mọi kênh, nhận diện cảm xúc (*Tức giận / Bực bội / Trung tính / Hài lòng*) và tín hiệu cấp bách để tự động nâng độ ưu tiên (`Urgent`), gắn nhãn cảnh báo đỏ và đẩy lên đầu hàng đợi.
+   * **Vector RAG chống ảo giác 2 lớp**: Vector hóa kho tri thức (nhập tay, tải PDF, quét URL công khai có chống SSRF) bằng `gemini-embedding-001` (768 chiều chuẩn hóa L2, đối chiếu Cosine Similarity trên PostgreSQL 16 + FORCE RLS); định tuyến ý định trước RAG và chỉ tự trả lời khi đạt ngưỡng tương đồng kèm trích dẫn nguồn `used_chunk_ids`, ngược lại chuyển nhân viên kèm câu trấn an.
 2. **Gợi ý Câu trả lời Chuẩn mực (AI Auto-Draft Smart Reply)**:
-   * Khi nhân viên CSKH mở giao diện Unified Inbox, AI quét yêu cầu của khách hàng cùng lịch sử hội thoại để sinh ra một câu trả lời mẫu chuẩn mực, lịch sự và đúng nghiệp vụ.
-   * Nhân viên chỉ cần xem nhanh, điều chỉnh nhẹ và bấm nút **"1-Click Áp dụng & Gửi"** để phản hồi khách hàng trong tích tắc.
+   * Khi nhân viên CSKH mở giao diện Unified Inbox, AI quét yêu cầu của khách hàng, lịch sử hội thoại gộp kênh và kho tri thức của riêng doanh nghiệp để sinh câu trả lời mẫu chuẩn mực.
+   * Nhân viên chỉ cần xem nhanh, điều chỉnh nhẹ và bấm nút **"1-Click Áp dụng & Gửi"** (hỗ trợ gửi kèm hình ảnh 2 chiều trên Web Widget, Email và Telegram).
+3. **Kiến trúc B2B Multi-Tenant SaaS & Gói dịch vụ (Free → Plus → Pro)**:
+   * Cách ly dữ liệu từng cửa hàng ngay tầng CSDL bằng PostgreSQL `FORCE ROW LEVEL SECURITY` (`helpdesk_app` không có `BYPASSRLS`), mã hóa `AES-256-GCM` khóa kênh, hỗ trợ 3 gói dịch vụ (`Free`, `Plus`, `Pro`) với quy trình yêu cầu nâng cấp & Chủ nền tảng duyệt kích hoạt 1 chạm.
 
 ---
 
@@ -97,10 +99,17 @@ cp .env.example .env
 ```
 *(Điền API Key của mô hình AI, thông tin Telegram Bot Token và mật khẩu ứng dụng Gmail vào file `.env`).*
 
-### Bước 3: Khởi chạy Backend (NestJS)
+* **Bước 2b — Chạy Migration CSDL**:
 ```bash
 cd backend
 npm install
+npm run build
+npm run migration:run
+```
+
+### Bước 3: Khởi chạy Backend (NestJS)
+```bash
+cd backend
 npm run start:dev
 ```
 Backend API sẽ hoạt động tại: `http://localhost:3000` (Swagger Docs: `http://localhost:3000/api/docs`).
@@ -112,25 +121,35 @@ cd frontend
 npm install
 npm run dev
 ```
-Giao diện người dùng sẽ chạy tại: `http://localhost:5173`.
+Giao diện người dùng (Landing Page, Unified Inbox, Cổng khách hàng) sẽ chạy tại: `http://localhost:5173`.
 
 ---
 
-## 📅 6. Kế Hoạch 6 Sprint (Agile/Scrum Timeline)
+## 🌐 5b. Hướng Dẫn Deploy Production (`docker-compose.prod.yml`)
 
-* **Sprint 1 (21/09 – 29/09/2026)**: Nền tảng kỹ thuật, Docker local, ERD CSDL, UI Design System trên Figma, Prompt AI baseline.
-* **Sprint 2 (30/09 – 07/10/2026)**: Tiếp nhận Ticket qua Web Form & Email (IMAP/SMTP), Customer Portal.
-  * **Task 2.1 (Phú - 5h)**: API tạo vé từ Web Form (`POST /api/v1/tickets`) — **Đã hoàn thành 100%**.
-  * **Task 2.2 (Phú - 5h)**: API xem danh sách & chi tiết vé (`GET /api/v1/tickets`, `GET /api/v1/tickets/:id`) kèm bộ lọc phân trang và ưu tiên vé AI Bump — **Đã hoàn thành 100%** (Xem tài liệu tích hợp: `docs/API_TASK_2.2_SPEC_GUIDE.md`).
-  * **Task 2.5b (Phú - 1.5h)**: Frontend API Service & Validation Client-side (`ticket.service.js`) — **Đã hoàn thành 100%**.
-  * **Task 2.3 & 2.4 (Lộc - 12h)**: Kết nối Email IMAP/SMTP & Chuẩn hóa Email thành Ticket — *Đang tiến hành*.
-  * **Task 2.5a & 2.6 (Phúc - 9.5h)**: UI Customer Portal & Bảng danh sách Ticket — *Đang tiến hành*.
-  * **Task 2.5d & 2.7 (Đoan - 7h)**: Kiểm thử Validation & Kịch bản tiếp nhận vé Web/Email — *Đang tiến hành*.
-* **Sprint 3 (08/10 – 16/10/2026)**: Kênh Telegram Bot Webhook & **AI Feature 1: Đọc cảm xúc & Tự động nâng Priority**.
-* **Sprint 4 (17/10 – 24/10/2026)**: Quản lý vòng đời Ticket, Phân quyền RBAC (Admin/Manager/Agent), Thuật toán phân công Round-robin.
-* **Sprint 5 (25/10 – 03/11/2026)**: Giao diện **Unified Inbox realtime** (WebSocket) & **AI Feature 2: Gợi ý câu trả lời chuẩn mực**.
-* **Sprint 6 (04/11 – 13/11/2026)**: Xử lý hàng đợi bất đồng bộ BullMQ, Dashboard thống kê SLA & Tỷ lệ cảm xúc khách hàng.
-* **Buffer & Delivery (14/11 – 13/12/2026)**: Tối ưu hoàn thiện, Video demo thực tế, Tổng kết Test Report chi tiết và Bảo vệ đồ án.
+> Backend cần chạy liên tục cho IMAP cron, BullMQ worker, Socket.IO và lưu trạng thái đồng bộ tại volume `/app/data`. Nên triển khai Backend + PostgreSQL + Redis trên 1 VPS/VM Docker, còn Frontend tĩnh đặt trên Vercel hoặc Cloudflare Pages (đã có sẵn `frontend/vercel.json` và `frontend/public/_redirects`).
+
+1. Tạo file `.env.prod` từ `.env.example` (điền mật khẩu mạnh cho `DB_PASSWORD`, `DB_MIGRATION_PASSWORD`, `REDIS_PASSWORD`, `JWT_SECRET` đúng 64 ký tự hex, `CHANNEL_SECRETS_KEY`, `PUBLIC_API_URL`, `FRONTEND_URL`, `PLATFORM_ADMIN_EMAIL`, `PLATFORM_ADMIN_PASSWORD`).
+2. Khởi động dịch vụ lõi và chạy migration + khởi tạo tài khoản Chủ nền tảng (không xóa dữ liệu):
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build postgres redis backend
+docker compose -f docker-compose.prod.yml exec backend npm run migration:run
+docker compose -f docker-compose.prod.yml exec backend npm run seed:prod
+```
+3. Build/Deploy thư mục `frontend/` với biến môi trường `VITE_API_URL=https://<api-domain>/api/v1` (lệnh `npm run build` tự động xuất kèm `dist/widget.js`).
+4. Thiết lập HTTPS (Cloudflare Tunnel hoặc Nginx/Caddy) trỏ tới cổng Backend và đăng ký Telegram Webhook theo `PUBLIC_API_URL`.
+
+---
+
+## 📅 6. Lộ Trình Thực Hiện 7 Giai Đoạn (Agile/Scrum — Đã Hoàn Thành)
+
+* **Sprint 1**: Khảo sát SRS, kiến trúc 4 tầng, ERD CSDL, Docker Compose local, khung NestJS & React/Vite/Tailwind, thiết kế Figma & nghiên cứu LLM Prompting — **Hoàn thành**.
+* **Sprint 2**: Tiếp nhận Ticket qua Web Form/Chatbox & Email (IMAP/SMTP), Customer Portal, chuẩn hóa email thành ticket — **Hoàn thành**.
+* **Sprint 3**: Kênh Telegram Bot Webhook (2 chiều, menu tương tác, gửi ảnh) & **AI Feature 1: Cảm xúc + Tự động nâng Priority** — **Hoàn thành**.
+* **Sprint 4**: Quản lý vòng đời Ticket, phân quyền RBAC (`platform_admin` / `admin` / `manager` / `agent`), phân công Round-robin & Đồng hỗ trợ (Collaborators) — **Hoàn thành**.
+* **Sprint 5**: Giao diện **Unified Inbox realtime** (Socket.IO), gộp phiên đa kênh theo khách hàng, gửi/nhận ảnh 2 chiều & **AI Feature 2: AI Auto-Draft Smart Reply** — **Hoàn thành**.
+* **Sprint 6**: Hàng đợi BullMQ, Dashboard Recharts SLA/Cảm xúc/CSAT 5⭐, **Multi-Tenant FORCE RLS**, **Vector RAG 768d chống ảo giác 2 lớp**, Landing Page & gói **Free/Plus/Pro** — **Hoàn thành**.
+* **Sprint 7 (Buffer & Delivery)**: Hardening production deploy, kiểm thử tích hợp/tải/regression, hoàn thiện Test Report, Slide & Poster bảo vệ — **Hoàn thành**.
 
 ---
 

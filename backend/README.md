@@ -19,6 +19,21 @@ npm run start:dev
 npm run build
 ```
 
+## Quản trị Shop trên toàn nền tảng
+
+Migration `AddPlatformAdminRole1796300000000` tạo role `platform_admin` nhưng
+không tự cấp role cho tài khoản nào. Sau khi chạy migration, DBA cần gán role
+này cho một tài khoản được tin cậy; ví dụ, thay email bên dưới bằng email thật:
+
+```sql
+UPDATE public.users
+SET role_id = (SELECT role_id FROM public.roles WHERE role_name = 'platform_admin')
+WHERE email = 'trusted-admin@example.com';
+```
+
+Role `admin` chỉ quản lý Shop gắn với tài khoản; chỉ `platform_admin` mới được
+tạo, liệt kê toàn bộ và vô hiệu hóa Shop.
+
 ---
 
 ## 📌 2. ĐẶC TẢ API QUẢN LÝ VÉ HỖ TRỢ (TICKETS MODULE)

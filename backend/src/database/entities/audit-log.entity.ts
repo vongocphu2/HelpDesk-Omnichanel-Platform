@@ -4,6 +4,9 @@ import { User } from './user.entity.js';
 
 @Entity('audit_logs')
 export class AuditLog {
+    @Column({ type: 'uuid' })
+    tenant_id!: string;
+
     @PrimaryGeneratedColumn('uuid')
     log_id: string;
 

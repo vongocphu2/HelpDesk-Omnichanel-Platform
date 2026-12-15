@@ -4,6 +4,9 @@ import { Ticket } from './ticket.entity.js';
 
 @Entity('sla_policies')
 export class SlaPolicy {
+    @Column({ type: 'uuid' })
+    tenant_id!: string;
+
     @PrimaryGeneratedColumn('uuid')
     sla_id: string;
 

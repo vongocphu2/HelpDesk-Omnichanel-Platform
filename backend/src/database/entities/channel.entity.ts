@@ -4,6 +4,9 @@ import { Ticket } from './ticket.entity.js';
 
 @Entity('channels')
 export class Channel {
+    @Column({ type: 'uuid' })
+    tenant_id!: string;
+
     @PrimaryGeneratedColumn('uuid')
     channel_id: string;
 

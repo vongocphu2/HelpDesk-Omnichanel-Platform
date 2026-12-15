@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HelpDesk Widget · Demo đa tenant</title>
+    <style>
+      :root { color-scheme: light; font-family: Arial, sans-serif; background: #f4f7f4; color: #1d2c22; }
+      body { max-width: 860px; margin: 0 auto; padding: 36px 20px; }
+      main { padding: 26px; border: 1px solid #dce6de; border-radius: 14px; background: white; }
+      h1 { margin-top: 0; }
+      p { color: #5e6f64; line-height: 1.55; }
+      form { display: grid; gap: 14px; max-width: 560px; }
+      label { display: grid; gap: 7px; font-size: 13px; font-weight: 700; }
+      input, select, button { min-height: 42px; padding: 9px 11px; border: 1px solid #cbd8ce; border-radius: 8px; font: inherit; }
+      button { border: 0; background: #087c53; color: white; font-weight: 700; cursor: pointer; }
+      #demo-message { min-height: 20px; font-size: 13px; }
+      @media (max-width: 520px) { body { padding: 18px 12px; } main { padding: 18px; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>HelpDesk Web Widget</h1>
+      <p>Chọn Shop A/B để dùng site_key đã lưu trên trình duyệt, hoặc dán site_key thật. Mỗi lần chạy sẽ xác thực tenant qua Backend.</p>
+      <form id="widget-demo-form">
+        <label>
+          Preset Shop
+          <select id="site-key-preset">
+            <option value="">Tùy chỉnh / không lưu</option>
+            <option value="shop-a">Shop A</option>
+            <option value="shop-b">Shop B</option>
+          </select>
+        </label>
+        <label>
+          site_key
+          <input id="site-key" type="password" autocomplete="off" placeholder="Dán site_key thật" required />
+        </label>
+        <label>
+          API/WS URL
+          <input id="api-ws-url" type="url" value="http://localhost:3000" placeholder="http://localhost:3000" />
+        </label>
+        <button type="submit">Khởi chạy Widget</button>
+      </form>
+      <p id="demo-message" role="status"></p>
+      <div id="widget-mount"></div>
+    </main>
+    <script type="module" src="/src/widget-demo.js"></script>
+  </body>
+</html>

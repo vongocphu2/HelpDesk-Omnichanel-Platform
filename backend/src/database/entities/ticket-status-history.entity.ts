@@ -5,6 +5,9 @@ import { User } from './user.entity.js';
 
 @Entity('ticket_status_history')
 export class TicketStatusHistory {
+    @Column({ type: 'uuid' })
+    tenant_id!: string;
+
     @PrimaryGeneratedColumn('uuid')
     history_id: string;
 

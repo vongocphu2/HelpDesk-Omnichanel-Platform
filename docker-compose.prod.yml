@@ -1,0 +1,128 @@
+# Production Docker Compose (tách riêng với docker-compose.yml local để bảo toàn cấu hình dev)
+# Khởi động: docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+# Chạy migration: docker compose -f docker-compose.prod.yml exec backend npm run migration:run
+# Khởi tạo role/Platform Admin & đồng bộ mật khẩu helpdesk_app:
+#   docker compose -f docker-compose.prod.yml exec backend npm run seed:prod
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: helpdesk_postgres_prod
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_MIGRATION_USERNAME:-postgres}
+      POSTGRES_PASSWORD: ${DB_MIGRATION_PASSWORD:?Cần đặt DB_MIGRATION_PASSWORD}
+      POSTGRES_DB: ${DB_DATABASE:-helpdesk_db}
+    volumes:
+      - postgres_prod_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_MIGRATION_USERNAME:-postgres} -d ${DB_DATABASE:-helpdesk_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - helpdesk_internal
+
+  redis:
+    image: redis:7-alpine
+    container_name: helpdesk_redis_prod
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Cần đặt REDIS_PASSWORD}"]
+    volumes:
+      - redis_prod_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - helpdesk_internal
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: helpdesk_backend_prod
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      API_PREFIX: ${API_PREFIX:-/api/v1}
+      FRONTEND_URL: ${FRONTEND_URL:?Cần đặt FRONTEND_URL}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      PUBLIC_API_URL: ${PUBLIC_API_URL:?Cần đặt PUBLIC_API_URL}
+      TRUST_PROXY: "true"
+      REQUIRE_ALLOWED_DOMAINS: ${REQUIRE_ALLOWED_DOMAINS:-true}
+      ENABLE_SWAGGER: ${ENABLE_SWAGGER:-false}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
+      PLATFORM_ADMIN_NAME: ${PLATFORM_ADMIN_NAME:-Chủ nền tảng HelpDesk+}
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${DB_USERNAME:-helpdesk_app}
+      DB_PASSWORD: ${DB_PASSWORD:?Cần đặt DB_PASSWORD}
+      DB_MIGRATION_USERNAME: ${DB_MIGRATION_USERNAME:-postgres}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:?Cần đặt DB_MIGRATION_PASSWORD}
+      DB_DATABASE: ${DB_DATABASE:-helpdesk_db}
+      DB_SSL: "false"
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?Cần đặt REDIS_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET:?Cần đặt JWT_SECRET}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      CHANNEL_SECRETS_KEY: ${CHANNEL_SECRETS_KEY:?Cần đặt CHANNEL_SECRETS_KEY}
+      AI_TRIAGE_ENABLED: ${AI_TRIAGE_ENABLED:-true}
+      LLM_PROVIDER: ${LLM_PROVIDER:-gemini}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gemini-3.5-flash-lite}
+      TELEGRAM_MODE: ${TELEGRAM_MODE:-webhook}
+      TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:?Cần đặt TELEGRAM_WEBHOOK_SECRET}
+      EMAIL_IMAP_HOST: ${EMAIL_IMAP_HOST:-imap.gmail.com}
+      EMAIL_IMAP_PORT: ${EMAIL_IMAP_PORT:-993}
+      EMAIL_IMAP_SECURE: ${EMAIL_IMAP_SECURE:-true}
+      EMAIL_SMTP_HOST: ${EMAIL_SMTP_HOST:-smtp.gmail.com}
+      EMAIL_SMTP_PORT: ${EMAIL_SMTP_PORT:-587}
+      EMAIL_SMTP_SECURE: ${EMAIL_SMTP_SECURE:-false}
+      EMAIL_USER: ${EMAIL_USER:-}
+      EMAIL_PASSWORD: ${EMAIL_PASSWORD:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-HelpDesk+ Support Team}
+    volumes:
+      - backend_prod_data:/app/data
+    ports:
+      - "127.0.0.1:${BACKEND_HOST_PORT:-3000}:3000"
+    networks:
+      - helpdesk_internal
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${PUBLIC_API_URL:?Cần đặt PUBLIC_API_URL}/api/v1
+    container_name: helpdesk_frontend_prod
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "127.0.0.1:${FRONTEND_HOST_PORT:-8080}:80"
+    networks:
+      - helpdesk_internal
+
+volumes:
+  postgres_prod_data:
+    driver: local
+  redis_prod_data:
+    driver: local
+  backend_prod_data:
+    driver: local
+
+networks:
+  helpdesk_internal:
+    driver: bridge
