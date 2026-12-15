@@ -149,4 +149,65 @@ describe('AutoPilotService (Task 6.5 AI Copilot + Order Context)', () => {
       }),
     ).rejects.toThrow('AI_HTTP_503');
   });
+
+  it('automatically falls back to backup Gemini model when primary returns HTTP 503', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      category: 'faq',
+                      sentiment: 'neutral',
+                      is_urgent: false,
+                      confidence_score: 0.92,
+                      can_auto_resolve: true,
+                      used_chunk_ids: ['chunk-1'],
+                      draft_reply: 'Sản phẩm được bảo hành chính hãng 12 tháng ạ.',
+                      reason: 'Khớp chính sách bảo hành',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const { service } = createService({
+      'ai.provider': 'gemini',
+      'ai.apiKey': 'test-gemini-key',
+      'ai.model': 'gemini-3.5-flash-lite',
+      'ai.fallbackModels': ['gemini-3.1-flash-lite'],
+    });
+
+    const result = await service.analyze('ticket-5', 'Bảo hành', 'Chính sách bảo hành bao lâu?', {
+      kbArticles: [
+        {
+          kb_id: 'kb-1',
+          chunk_id: 'chunk-1',
+          title: 'Bảo hành 12 tháng',
+          category: 'faq',
+          content: 'Bảo hành chính hãng 12 tháng.',
+          keywords: ['bảo hành'],
+          score: 0.88,
+        },
+      ],
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('gemini-3.5-flash-lite');
+    expect(String(fetchMock.mock.calls[1][0])).toContain('gemini-3.1-flash-lite');
+    expect(result.model_used).toBe('gemini-3.1-flash-lite');
+    expect(result.can_auto_resolve).toBe(true);
+    expect(result.draft_reply).toContain('12 tháng');
+  });
 });

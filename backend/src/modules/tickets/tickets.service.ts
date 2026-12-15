@@ -1,5 +1,6 @@
 
 import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Logger, Optional } from '@nestjs/common';
+import { Interval } from '@nestjs/schedule';
 import { ModuleRef } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import { getQueueToken } from '@nestjs/bullmq';
@@ -8,6 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { EntityManager, Repository } from 'typeorm';
 import { withTenant } from '../../database/with-tenant.js';
 import { assertPlanFeature } from '../../common/plans/plan-entitlements.js';
+import { resolveSlaPolicyId } from '../../common/sla/sla.util.js';
 import { AI_JOB_TRIAGE, AI_QUEUE_NAME } from '../ai/ai.constants.js';
 
 import {
@@ -391,15 +393,22 @@ export class TicketsService {
         )
       : null;
 
-    // 4. Tạo Ticket
+    // 4. Tạo Ticket (gán chính sách SLA theo mức ưu tiên của doanh nghiệp)
+    const initialPriority = dto.priority || 'medium';
+    const resolvedSlaId = await resolveSlaPolicyId(
+      manager,
+      currentTenantId,
+      initialPriority,
+    );
     const ticket = ticketRepo.create({
       ...(currentTenantId ? { tenant_id: currentTenantId } : {}),
       ticket_code: ticketCode,
       customer_id: customer.user_id,
       channel_id: channel.channel_id,
+      ...(resolvedSlaId ? { sla_id: resolvedSlaId } : {}),
       subject: dto.subject,
       status: 'new',
-      priority: dto.priority || 'medium',
+      priority: initialPriority,
       is_urgent_bumped: false,
       order_metadata: verifiedOrder,
       last_active_channel: channelType,
@@ -1122,6 +1131,7 @@ export class TicketsService {
       .leftJoinAndSelect('ticket.collaborators', 'collaborators')
       .leftJoinAndSelect('collaborators.user', 'collaborator_user')
       .leftJoinAndSelect('ticket.channel', 'channel')
+      .leftJoinAndSelect('ticket.sla', 'sla')
       .leftJoinAndSelect('ticket.messages', 'messages')
       .where('ticket.tenant_id = :tenantId', { tenantId })
       .andWhere('ticket.ticket_id IN (:...ticketIds)', { ticketIds })
@@ -1211,6 +1221,14 @@ export class TicketsService {
         // Hạ priority thủ công phải gỡ cờ đẩy đầu hàng đợi.
         if (dto.priority !== 'urgent') {
           ticket.is_urgent_bumped = false;
+        }
+        const nextSlaId = await resolveSlaPolicyId(
+          manager,
+          ticket.tenant_id,
+          ticket.priority,
+        );
+        if (nextSlaId) {
+          ticket.sla_id = nextSlaId;
         }
       }
 
@@ -1694,5 +1712,66 @@ export class TicketsService {
       total,
       totalPages,
     };
+  }
+
+  /**
+   * Định kỳ mỗi 60 giây quét các ticket đang mở chưa có phản hồi nhân viên
+   * và đã vượt hạn phản hồi SLA theo bảng public.sla_policies của từng shop.
+   */
+  @Interval(60_000)
+  async checkSlaBreaches(): Promise<void> {
+    if (process.env.NODE_ENV === 'test') return;
+    const dataSource = this.ticketRepo?.manager?.dataSource;
+    if (!dataSource?.isInitialized) return;
+
+    try {
+      const tenants: Array<{ tenant_id: string }> = await dataSource.query(
+        `SELECT tenant_id FROM public.tenants WHERE status = 'active'`,
+      );
+      for (const { tenant_id: tenantId } of tenants) {
+        const breached = await withTenant(dataSource, tenantId, async (manager) =>
+          manager.query<Array<{ ticket_id: string; ticket_code: string; status: string; priority: string }>>(
+            `UPDATE public.tickets t
+             SET sla_breached_at = CURRENT_TIMESTAMP
+             FROM public.sla_policies sp
+             WHERE t.tenant_id = $1::uuid
+               AND sp.tenant_id = t.tenant_id
+               AND (
+                 (t.sla_id IS NOT NULL AND sp.sla_id = t.sla_id)
+                 OR (t.sla_id IS NULL AND LOWER(sp.priority) = LOWER(t.priority))
+               )
+               AND t.status NOT IN ('resolved', 'closed')
+               AND t.sla_breached_at IS NULL
+               AND sp.response_minutes > 0
+               AND NOT EXISTS (
+                 SELECT 1 FROM public.ticket_messages m
+                 WHERE m.ticket_id = t.ticket_id
+                   AND m.tenant_id = t.tenant_id
+                   AND m.sender_type = 'agent'
+               )
+               AND LOCALTIMESTAMP > t.created_at + make_interval(mins => sp.response_minutes)
+             RETURNING t.ticket_id, t.ticket_code, t.status, t.priority`,
+            [tenantId],
+          ),
+        );
+
+        for (const row of breached) {
+          this.logger.warn(
+            `[SLA BREACH] Ticket ${row.ticket_code} (tenant=${tenantId}) đã vượt hạn phản hồi SLA`,
+          );
+          this.gateway?.emitTicketUpdated({
+            tenant_id: tenantId,
+            ticket_id: row.ticket_id,
+            ticket_code: row.ticket_code,
+            status: row.status,
+            priority: row.priority,
+          });
+        }
+      }
+    } catch (error) {
+      this.logger.warn(
+        `[SLA BREACH] Lỗi kiểm tra định kỳ SLA: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
   }
 }

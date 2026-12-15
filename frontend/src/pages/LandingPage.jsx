@@ -320,9 +320,6 @@ export default function LandingPage({ isAuthenticated = false }) {
               </Link>
             ) : (
               <>
-                <Link to="/portal" className="lp-link-plain">
-                  Cổng khách hàng
-                </Link>
                 <Link to="/login" className="lp-link-signin">
                   Đăng nhập
                 </Link>
@@ -1088,7 +1085,6 @@ export default function LandingPage({ isAuthenticated = false }) {
             </a>
             <Link to="/login">Đăng nhập</Link>
             <Link to="/register">Đăng ký Workspace</Link>
-            <Link to="/portal">Cổng khách hàng</Link>
           </div>
         </div>
       </footer>

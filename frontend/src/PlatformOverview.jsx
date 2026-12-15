@@ -113,6 +113,29 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
     }
   };
 
+  const resolveIncident = async (incident) => {
+    if (busyId) return;
+    const note = window.prompt(
+      "Ghi chú xử lý (tùy chọn — sẽ hiển thị cho doanh nghiệp nếu là báo lỗi đối tác):",
+      incident.resolution_note || "",
+    );
+    if (note === null) return;
+    setBusyId(incident.incident_id);
+    setError("");
+    setNotice("");
+    try {
+      await api.patch(`/tenants/incidents/${incident.incident_id}/resolve`, {
+        resolution_note: note.trim() || undefined,
+      });
+      setNotice(`Đã đánh dấu xử lý sự cố "${incident.title}".`);
+      await loadOverview();
+    } catch (err) {
+      setError(errorMessage(err) || "Không thể cập nhật trạng thái sự cố.");
+    } finally {
+      setBusyId("");
+    }
+  };
+
   const allTenants = overview?.tenants ?? [];
   // Loại bỏ không gian gốc của chủ nền tảng — chỉ hiển thị & thống kê các doanh nghiệp khách hàng B2B
   const tenants = allTenants.filter(
@@ -142,6 +165,15 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
       }
     : null;
   const infra = overview?.infrastructure;
+  const incidents = overview?.incidents ?? [];
+  const openIncidents = incidents.filter((item) => item.status === "open");
+
+  const formatIncidentCategory = (category) => {
+    if (category === "ai_model") return "AI / Model";
+    if (category === "channel") return "Kênh Email/Telegram";
+    if (category === "widget") return "Chatbox Widget";
+    return "Khác";
+  };
 
   return (
     <div className="dashboard-content">
@@ -174,6 +206,14 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
 
       <FeedbackBanner tone="success">{notice}</FeedbackBanner>
       <FeedbackBanner tone="danger">{error}</FeedbackBanner>
+      {openIncidents.length > 0 && (
+        <FeedbackBanner tone="danger">
+          Có <strong>{openIncidents.length} cảnh báo sự cố / báo lỗi vận hành</strong> đang chờ xử lý.{" "}
+          <a href="#platform-incidents" style={{ color: "inherit", fontWeight: 700, textDecoration: "underline" }}>
+            Xem chi tiết bên dưới ↓
+          </a>
+        </FeedbackBanner>
+      )}
       {summary?.pending_upgrades > 0 && (
         <FeedbackBanner tone="warning">
           Có {summary.pending_upgrades} doanh nghiệp đang chờ xác nhận nâng cấp gói dịch vụ. Kiểm tra đối soát chuyển khoản và bấm &ldquo;Duyệt nâng gói&rdquo; ngay trong bảng bên dưới.
@@ -245,7 +285,12 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
           <div className="hd-infra-item">
             <Cpu size={16} aria-hidden="true" />
             <strong>Mô hình AI:</strong>
-            <StatusBadge tone="neutral">{infra.ai_model}</StatusBadge>
+            <StatusBadge tone={openIncidents.some((i) => i.category === "ai_model") ? "warning" : "neutral"}>
+              {infra.ai_model}
+              {Array.isArray(infra.ai_fallback_models) && infra.ai_fallback_models.length > 0
+                ? ` (+ dự phòng ${infra.ai_fallback_models[0]})`
+                : ""}
+            </StatusBadge>
           </div>
         </section>
       )}
@@ -430,6 +475,111 @@ export default function PlatformOverview({ currentUser, onOpenTenants }) {
                             )}
                           </button>
                         </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section
+        id="platform-incidents"
+        className="hd-platform-panel"
+        aria-label="Cảnh báo hệ thống và báo lỗi từ doanh nghiệp"
+      >
+        <div className="hd-panel-header">
+          <div>
+            <h2 className="hd-panel-title">
+              Cảnh báo hệ thống &amp; Báo lỗi từ doanh nghiệp ({openIncidents.length} đang mở)
+            </h2>
+            <p className="hd-panel-subtitle">
+              Ghi nhận tự động khi model AI quá tải/chuyển dự phòng và tiếp nhận báo lỗi vận hành trực tiếp từ Admin doanh nghiệp đối tác (không lộ nội dung hội thoại khách hàng).
+            </p>
+          </div>
+        </div>
+
+        {incidents.length === 0 ? (
+          <EmptyState>
+            Hệ thống vận hành ổn định — chưa có cảnh báo lỗi hay báo cáo sự cố nào.
+          </EmptyState>
+        ) : (
+          <div className="hd-table-scroll">
+            <table className="hd-data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Nguồn &amp; Mức độ</th>
+                  <th scope="col">Doanh nghiệp</th>
+                  <th scope="col">Nội dung sự cố</th>
+                  <th scope="col" className="hd-col-status">Trạng thái</th>
+                  <th scope="col" className="hd-col-actions">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {incidents.map((item) => {
+                  const isOpen = item.status === "open";
+                  const isSystem = item.source === "system";
+                  return (
+                    <tr key={item.incident_id}>
+                      <td>
+                        <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-start" }}>
+                          <StatusBadge tone={isSystem ? "info" : "warning"}>
+                            {isSystem ? "Hệ thống tự báo" : "Doanh nghiệp báo lỗi"}
+                          </StatusBadge>
+                          <span style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>
+                            {formatIncidentCategory(item.category)}
+                            {item.error_code ? ` · ${item.error_code}` : ""}
+                            {item.occurrences > 1 ? ` (×${item.occurrences})` : ""}
+                          </span>
+                        </div>
+                      </td>
+                      <td>
+                        <strong>{item.tenant_name || "Toàn nền tảng"}</strong>
+                        {item.reporter_email && (
+                          <div className="hd-tenant-meta">{item.reporter_email}</div>
+                        )}
+                      </td>
+                      <td>
+                        <strong>{item.title}</strong>
+                        <div className="hd-tenant-meta" style={{ whiteSpace: "normal", maxWidth: 420 }}>
+                          {item.details}
+                        </div>
+                        {item.resolution_note && (
+                          <div style={{ fontSize: 12, color: "#047857", marginTop: 4 }}>
+                            Phản hồi xử lý: {item.resolution_note}
+                          </div>
+                        )}
+                      </td>
+                      <td className="hd-col-status">
+                        <StatusBadge
+                          tone={!isOpen ? "success" : item.severity === "critical" ? "danger" : "warning"}
+                          dot
+                        >
+                          {!isOpen
+                            ? "Đã xử lý"
+                            : item.severity === "critical"
+                              ? "Nghiêm trọng"
+                              : "Đang mở"}
+                        </StatusBadge>
+                      </td>
+                      <td className="hd-col-actions">
+                        {isOpen ? (
+                          <button
+                            type="button"
+                            className="primary-button"
+                            style={{ padding: "6px 10px", fontSize: 12.5 }}
+                            disabled={busyId === item.incident_id}
+                            onClick={() => void resolveIncident(item)}
+                          >
+                            <Check size={14} aria-hidden="true" /> Đánh dấu đã xử lý
+                          </button>
+                        ) : (
+                          <span style={{ fontSize: 12, color: "var(--text-muted, #64748b)" }}>
+                            Hoàn tất
+                          </span>
+                        )}
                       </td>
                     </tr>
                   );

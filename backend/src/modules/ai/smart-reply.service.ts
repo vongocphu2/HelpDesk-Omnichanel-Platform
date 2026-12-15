@@ -14,6 +14,10 @@ import { withTenant } from '../../database/with-tenant.js';
 import { TriageProviderService } from './triage-provider.service.js';
 import { ConfigService } from '@nestjs/config';
 import { TriageError } from './triage-result.js';
+import {
+  buildGeminiModelChain,
+  recordSystemIncident,
+} from '../../common/incidents/platform-incident.util.js';
 
 const DRAFT_INSTRUCTIONS = `Bạn soạn nháp trả lời khách hàng cho bộ phận CSKH HelpDesk+.
 Viết bằng tiếng Việt, ngắn gọn, lịch sự và bám sát yêu cầu mới nhất của khách.
@@ -124,12 +128,14 @@ export class SmartReplyService {
         : await loadContext(this.ticketRepo, this.messageRepo);
 
     try {
-      const draft = await this.callProvider(context);
+      const raw = await this.callProvider(context, tenantId);
+      const draft = typeof raw === 'string' ? raw : raw.text;
+      const usedModel = typeof raw === 'string' ? this.provider.model : raw.model;
       return {
         draft: draft.trim(),
         confidence: 0.7,
         based_on_similar: false,
-        model: this.provider.model,
+        model: usedModel,
       };
     } catch (error) {
       const timedOut =
@@ -138,6 +144,16 @@ export class SmartReplyService {
       this.logger.warn(
         `[SMART REPLY] ticket=${ticket.ticket_code}; error=${timedOut ? 'AI_TIMEOUT' : code}`,
       );
+      if (timedOut || ['AI_HTTP_503', 'AI_HTTP_429', 'AI_HTTP_500', 'AI_HTTP_502', 'AI_HTTP_504'].includes(code)) {
+        void recordSystemIncident(this.ticketRepo.manager?.dataSource, {
+          tenantId,
+          severity: 'critical',
+          category: 'ai_model',
+          errorCode: timedOut ? 'AI_TIMEOUT' : code,
+          title: `Gợi ý AI (Smart Reply) lỗi trên ticket ${ticket.ticket_code}`,
+          details: `Không gọi được model AI gợi ý phản hồi (${timedOut ? 'AI_TIMEOUT' : code}) sau khi đã thử các model dự phòng.`,
+        });
+      }
       if (code === 'AI_NOT_CONFIGURED' || code === 'AI_HTTP_429') {
         throw new ServiceUnavailableException('Dịch vụ gợi ý AI hiện chưa sẵn sàng');
       }
@@ -151,7 +167,10 @@ export class SmartReplyService {
   /**
    * Use the configured provider with a free-text prompt, not the triage schema.
    */
-  private async callProvider(context: string): Promise<string> {
+  private async callProvider(
+    context: string,
+    tenantId?: string,
+  ): Promise<{ text: string; model: string }> {
     if (!this.provider.isReady()) {
       throw new TriageError('AI_NOT_CONFIGURED', false);
     }
@@ -197,55 +216,104 @@ export class SmartReplyService {
         .map((part) => part.text ?? '')
         .join('');
       if (!text.trim()) throw new TriageError('AI_EMPTY_RESPONSE');
-      return text;
+      return { text, model: this.provider.model };
     }
     if (this.config.get<string>('ai.provider') !== 'gemini') {
       throw new TriageError('AI_NOT_CONFIGURED', false);
     }
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${this.provider.model}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': this.config.get<string>('ai.apiKey')!.trim(),
-        },
-        signal: AbortSignal.timeout(this.provider.timeoutMs),
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: DRAFT_INSTRUCTIONS }] },
-          contents: [{ role: 'user', parts: [{ text: context }] }],
-          generationConfig: {
-            maxOutputTokens: 1024,
-            temperature: 0.4,
-          },
-        }),
-      },
+    const primaryModel = this.provider.model;
+    const modelChain = buildGeminiModelChain(
+      primaryModel,
+      this.config.get<string[]>('ai.fallbackModels'),
     );
+    let firstTransientError: unknown = null;
+    let firstErrorCode = '';
 
-    if (!response.ok) {
-      throw new TriageError(`AI_HTTP_${response.status}`);
+    for (let i = 0; i < modelChain.length; i++) {
+      const candidateModel = modelChain[i];
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': this.config.get<string>('ai.apiKey')!.trim(),
+            },
+            signal: AbortSignal.timeout(Math.min(this.provider.timeoutMs, 22000)),
+            body: JSON.stringify({
+              systemInstruction: { parts: [{ text: DRAFT_INSTRUCTIONS }] },
+              contents: [{ role: 'user', parts: [{ text: context }] }],
+              generationConfig: {
+                maxOutputTokens: 1024,
+                temperature: 0.4,
+              },
+            }),
+          },
+        );
+
+        if (!response.ok) {
+          const err = new TriageError(`AI_HTTP_${response.status}`);
+          const isFallbackable = [404, 429, 500, 502, 503, 504].includes(response.status);
+          if (isFallbackable && i < modelChain.length - 1) {
+            if (!firstTransientError) {
+              firstTransientError = err;
+              firstErrorCode = err.code;
+            }
+            this.logger.warn(
+              `[SMART REPLY FALLBACK] Model ${candidateModel} trả HTTP ${response.status} — chuyển thử ${modelChain[i + 1]}`,
+            );
+            continue;
+          }
+          throw firstTransientError ?? err;
+        }
+
+        const payload = (await response.json()) as {
+          candidates?: {
+            finishReason?: string;
+            content?: { parts?: { text?: string; thought?: boolean }[] };
+          }[];
+        };
+
+        if (payload.candidates?.[0]?.finishReason !== 'STOP') {
+          throw new TriageError('AI_INCOMPLETE_OR_BLOCKED');
+        }
+        const text = (payload.candidates?.[0]?.content?.parts ?? [])
+          .filter((part) => !part.thought)
+          .map((p) => p.text ?? '')
+          .join('');
+
+        if (!text.trim()) {
+          throw new TriageError('AI_EMPTY_RESPONSE');
+        }
+
+        if (i > 0) {
+          void recordSystemIncident(this.ticketRepo.manager?.dataSource, {
+            tenantId,
+            severity: 'warning',
+            category: 'ai_model',
+            errorCode: firstErrorCode || 'AI_MODEL_FALLBACK',
+            title: `Smart Reply: Model chính (${primaryModel}) lỗi — đã tự chuyển sang ${candidateModel}`,
+            details: `Model chính ${primaryModel} gặp lỗi (${firstErrorCode || '503/timeout'}). Hệ thống đã tự động dùng ${candidateModel} để sinh câu trả lời gợi ý cho nhân viên.`,
+          });
+        }
+
+        return { text, model: candidateModel };
+      } catch (err) {
+        const isTimeout =
+          err instanceof Error && ['TimeoutError', 'AbortError'].includes(err.name);
+        if (isTimeout && i < modelChain.length - 1) {
+          if (!firstTransientError) {
+            firstTransientError = err;
+            firstErrorCode = 'AI_TIMEOUT';
+          }
+          continue;
+        }
+        throw firstTransientError ?? err;
+      }
     }
 
-    const payload = (await response.json()) as {
-      candidates?: {
-        finishReason?: string;
-        content?: { parts?: { text?: string; thought?: boolean }[] };
-      }[];
-    };
-
-    if (payload.candidates?.[0]?.finishReason !== 'STOP') {
-      throw new TriageError('AI_INCOMPLETE_OR_BLOCKED');
-    }
-    const text = (payload.candidates?.[0]?.content?.parts ?? [])
-      .filter((part) => !part.thought)
-      .map((p) => p.text ?? '')
-      .join('');
-
-    if (!text.trim()) {
-      throw new TriageError('AI_EMPTY_RESPONSE');
-    }
-
-    return text;
+    throw firstTransientError ?? new TriageError('AI_HTTP_503');
   }
 }

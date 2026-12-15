@@ -95,6 +95,33 @@ class UpdateStaffDto {
   status?: 'active' | 'inactive';
 }
 
+const INCIDENT_CATEGORIES = ['ai_model', 'channel', 'widget', 'other'] as const;
+
+class CreateTenantIncidentDto {
+  @IsIn(INCIDENT_CATEGORIES)
+  category!: (typeof INCIDENT_CATEGORIES)[number];
+
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(4)
+  @MaxLength(200)
+  title!: string;
+
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MinLength(8)
+  @MaxLength(2000)
+  details!: string;
+}
+
+class ResolveIncidentDto {
+  @IsOptional()
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
+  @IsString()
+  @MaxLength(500)
+  resolution_note?: string;
+}
+
 @ApiTags('Tenants')
 @ApiBearerAuth()
 @Controller('tenants')
@@ -134,6 +161,52 @@ export class TenantsController {
     return {
       statusCode: HttpStatus.OK,
       data: await this.tenants.getPlatformOverview(),
+    };
+  }
+
+  @Post('incidents')
+  @Roles('admin', 'manager')
+  @ApiOperation({ summary: 'Doanh nghiệp gửi báo lỗi vận hành về Chủ nền tảng' })
+  async reportIncident(
+    @Req() req: AuthenticatedRequest,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: CreateTenantIncidentDto,
+  ) {
+    return {
+      statusCode: HttpStatus.CREATED,
+      message: 'Đã gửi báo cáo sự cố về Chủ nền tảng HelpDesk+.',
+      data: await this.tenants.reportTenantIncident(req.user, dto),
+    };
+  }
+
+  @Get('incidents/mine')
+  @Roles('admin', 'manager')
+  @ApiOperation({ summary: 'Xem danh sách báo lỗi doanh nghiệp đã gửi Chủ nền tảng' })
+  async listMyIncidents(@Req() req: AuthenticatedRequest) {
+    return {
+      statusCode: HttpStatus.OK,
+      data: await this.tenants.listTenantIncidents(req.user),
+    };
+  }
+
+  @Patch('incidents/:incidentId/resolve')
+  @Roles('platform_admin')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Chủ nền tảng đánh dấu đã xử lý cảnh báo / báo lỗi' })
+  async resolveIncident(
+    @Param('incidentId', ParseUUIDPipe) incidentId: string,
+    @Body(new ValidationPipe({ whitelist: true, transform: true }))
+    dto: ResolveIncidentDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return {
+      statusCode: HttpStatus.OK,
+      message: 'Đã đánh dấu xử lý sự cố.',
+      data: await this.tenants.resolvePlatformIncident(
+        incidentId,
+        req.user,
+        dto.resolution_note,
+      ),
     };
   }
 

@@ -23,6 +23,7 @@ import { FeedbackBanner } from "./components/ui/Primitives.jsx";
 import api from "./services/api.js";
 import {
   Activity,
+  AlertCircle,
   ArrowRight,
   ArrowUpRight,
   Bell,
@@ -229,10 +230,34 @@ function formatDateHeader(dateInput) {
   return `${dateStr}, ${timeStr}`;
 }
 
-function calculateSla(dateInput, isUrgent) {
+function calculateSla(ticketOrDate, isUrgentFallback = false) {
+  const isObj = ticketOrDate && typeof ticketOrDate === "object" && !(ticketOrDate instanceof Date);
+  const dateInput = isObj ? ticketOrDate.created_at : ticketOrDate;
+  const priority = String(
+    isObj ? ticketOrDate.priority || (isUrgentFallback ? "urgent" : "medium") : isUrgentFallback ? "urgent" : "medium",
+  ).toLowerCase();
+  const status = isObj ? String(ticketOrDate.status || "").toLowerCase() : "";
+  const breachedAt = isObj ? ticketOrDate.sla_breached_at : null;
+  const messages = isObj && Array.isArray(ticketOrDate.messages) ? ticketOrDate.messages : [];
+  const hasAgentReply = messages.some((m) => m?.sender_type === "agent");
+  const defaultMinutesByPriority = { urgent: 15, high: 30, medium: 60, low: 120 };
+  const policyMinutes = Number(isObj ? ticketOrDate.sla?.response_minutes : 0);
+  const totalMinutes =
+    policyMinutes > 0 ? policyMinutes : defaultMinutesByPriority[priority] || 60;
+
+  if (status === "resolved" || status === "closed" || hasAgentReply) {
+    if (breachedAt) {
+      return { sla: "Quá hạn SLA", slaPercent: 100 };
+    }
+    return { sla: `Đạt SLA (${totalMinutes}p)`, slaPercent: 100 };
+  }
+
+  if (breachedAt) {
+    return { sla: "Quá hạn SLA", slaPercent: 100 };
+  }
+
   const d = parseDate(dateInput);
-  if (!d) return { sla: isUrgent ? "Còn 30 phút" : "Còn 2 giờ", slaPercent: 80 };
-  const totalMinutes = isUrgent ? 30 : 120;
+  if (!d) return { sla: `Hạn ${totalMinutes} phút`, slaPercent: 10 };
   const elapsedMinutes = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
   const remainingMinutes = totalMinutes - elapsedMinutes;
   if (remainingMinutes <= 0) {
@@ -792,8 +817,8 @@ function InboxScreen({ initialQuery = "", currentUser, onDetailOpenChange }) {
               collaborators: mapTicketCollaborators(rt.collaborators),
               created_at: rt.created_at || new Date().toISOString(),
               time: formatRelativeTime(rt.created_at),
-              sla: calculateSla(rt.created_at, isUrgent).sla,
-              slaPercent: calculateSla(rt.created_at, isUrgent).slaPercent,
+              sla: calculateSla(rt, isUrgent).sla,
+              slaPercent: calculateSla(rt, isUrgent).slaPercent,
               preview: latestMsg
                 ? latestMsg.slice(0, 75) + (latestMsg.length > 75 ? "..." : "")
                 : rt.subject || "Yêu cầu hỗ trợ",
@@ -2569,14 +2594,40 @@ const workspacePlans = [
   },
 ];
 
-function HelpDrawer({ onClose }) {
+function HelpDrawer({ onClose, currentUser }) {
+  const [tab, setTab] = useState("faq");
   const [query, setQuery] = useState("");
   const [openArticle, setOpenArticle] = useState(null);
+  const [category, setCategory] = useState("ai_model");
+  const [title, setTitle] = useState("");
+  const [details, setDetails] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [reportNotice, setReportNotice] = useState("");
+  const [reportError, setReportError] = useState("");
+  const [myIncidents, setMyIncidents] = useState([]);
+  const [loadingIncidents, setLoadingIncidents] = useState(false);
+
+  const roleKey = String(currentUser?.role ?? "").trim().toLowerCase();
+  const canReportIncident = roleKey === "admin" || roleKey === "manager";
+
   const filteredArticles = helpArticles.filter((article) =>
     `${article.question} ${article.answer}`
       .toLocaleLowerCase("vi-VN")
       .includes(query.toLocaleLowerCase("vi-VN")),
   );
+
+  const loadMyIncidents = async () => {
+    if (!canReportIncident) return;
+    setLoadingIncidents(true);
+    try {
+      const res = await api.get("/tenants/incidents/mine");
+      setMyIncidents(res?.data?.data ?? res?.data ?? []);
+    } catch {
+      setMyIncidents([]);
+    } finally {
+      setLoadingIncidents(false);
+    }
+  };
 
   useEffect(() => {
     const handleKeyDown = (event) => {
@@ -2585,6 +2636,40 @@ function HelpDrawer({ onClose }) {
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
+
+  useEffect(() => {
+    if (tab === "report" && canReportIncident) {
+      void loadMyIncidents();
+    }
+  }, [tab, canReportIncident]);
+
+  const submitIncident = async (event) => {
+    event.preventDefault();
+    if (submitting) return;
+    setReportError("");
+    setReportNotice("");
+    if (title.trim().length < 4 || details.trim().length < 8) {
+      setReportError("Vui lòng nhập tiêu đề (≥ 4 ký tự) và mô tả chi tiết sự cố (≥ 8 ký tự).");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await api.post("/tenants/incidents", {
+        category,
+        title: title.trim(),
+        details: details.trim(),
+      });
+      setTitle("");
+      setDetails("");
+      setReportNotice("Đã gửi báo lỗi trực tiếp tới Chủ nền tảng HelpDesk+. Bạn có thể theo dõi trạng thái xử lý ngay bên dưới.");
+      await loadMyIncidents();
+    } catch (err) {
+      const msg = err?.response?.data?.message ?? err?.message ?? "Không gửi được báo cáo sự cố.";
+      setReportError(Array.isArray(msg) ? msg.join(". ") : msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <div
@@ -2616,71 +2701,208 @@ function HelpDrawer({ onClose }) {
           </button>
         </header>
         <div className="help-drawer-content">
-          <div className="help-drawer-intro">
-            <h3>Chúng tôi có thể giúp gì?</h3>
-            <p>Tìm câu trả lời nhanh cho các thao tác thường dùng.</p>
+          <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+            <button
+              type="button"
+              className={tab === "faq" ? "primary-button" : "workspace-secondary-button"}
+              style={{ flex: 1, justifyContent: "center", padding: "8px 10px", fontSize: 13 }}
+              onClick={() => setTab("faq")}
+            >
+              Hướng dẫn nhanh
+            </button>
+            <button
+              type="button"
+              className={tab === "report" ? "primary-button" : "workspace-secondary-button"}
+              style={{ flex: 1, justifyContent: "center", padding: "8px 10px", fontSize: 13 }}
+              onClick={() => setTab("report")}
+            >
+              Báo lỗi Chủ nền tảng
+            </button>
           </div>
-          <label className="help-search">
-            <Search size={16} />
-            <input
-              aria-label="Tìm tài liệu hướng dẫn"
-              placeholder="Tìm hướng dẫn..."
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-            {query && (
-              <button
-                type="button"
-                aria-label="Xóa tìm kiếm trợ giúp"
-                onClick={() => setQuery("")}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </label>
-          <section className="help-faq-section">
-            <div className="help-section-label">
-              <BookOpen size={15} /> CÂU HỎI THƯỜNG GẶP
-            </div>
-            <div className="help-faq-list">
-              {filteredArticles.map((article, index) => {
-                const expanded = openArticle === index;
-                return (
-                  <article
-                    className={`help-faq-item ${expanded ? "help-faq-item-open" : ""}`}
-                    key={article.question}
+
+          {tab === "faq" ? (
+            <>
+              <div className="help-drawer-intro">
+                <h3>Chúng tôi có thể giúp gì?</h3>
+                <p>Tìm câu trả lời nhanh cho các thao tác thường dùng.</p>
+              </div>
+              <label className="help-search">
+                <Search size={16} />
+                <input
+                  aria-label="Tìm tài liệu hướng dẫn"
+                  placeholder="Tìm hướng dẫn..."
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    aria-label="Xóa tìm kiếm trợ giúp"
+                    onClick={() => setQuery("")}
                   >
-                    <button
-                      aria-expanded={expanded}
-                      onClick={() => setOpenArticle(expanded ? null : index)}
-                    >
-                      <span>{article.question}</span>
-                      <ChevronDown size={16} />
-                    </button>
-                    {expanded && <p>{article.answer}</p>}
-                  </article>
-                );
-              })}
-              {filteredArticles.length === 0 && (
-                <p className="help-no-results">
-                  Không tìm thấy hướng dẫn phù hợp.
+                    <X size={14} />
+                  </button>
+                )}
+              </label>
+              <section className="help-faq-section">
+                <div className="help-section-label">
+                  <BookOpen size={15} /> CÂU HỎI THƯỜNG GẶP
+                </div>
+                <div className="help-faq-list">
+                  {filteredArticles.map((article, index) => {
+                    const expanded = openArticle === index;
+                    return (
+                      <article
+                        className={`help-faq-item ${expanded ? "help-faq-item-open" : ""}`}
+                        key={article.question}
+                      >
+                        <button
+                          aria-expanded={expanded}
+                          onClick={() => setOpenArticle(expanded ? null : index)}
+                        >
+                          <span>{article.question}</span>
+                          <ChevronDown size={16} />
+                        </button>
+                        {expanded && <p>{article.answer}</p>}
+                      </article>
+                    );
+                  })}
+                  {filteredArticles.length === 0 && (
+                    <p className="help-no-results">
+                      Không tìm thấy hướng dẫn phù hợp.
+                    </p>
+                  )}
+                </div>
+              </section>
+              <div className="help-drawer-bottom">
+                <span className="help-online-status">
+                  <i /> Đội ngũ kỹ thuật nền tảng đang trực tuyến
+                </span>
+                <button
+                  type="button"
+                  className="help-support-cta"
+                  onClick={() => setTab("report")}
+                >
+                  <AlertCircle size={16} /> Báo lỗi vận hành cho Chủ nền tảng
+                  <ArrowRight size={15} />
+                </button>
+                <p>Sự cố sẽ hiện ngay trên bảng Tổng quan của Chủ nền tảng.</p>
+              </div>
+            </>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <div className="help-drawer-intro">
+                <h3>Báo lỗi về Chủ nền tảng HelpDesk+</h3>
+                <p>
+                  Dùng khi gặp sự cố kỹ thuật (AI không phản hồi, lỗi kênh Email/Telegram, lỗi nhúng Widget). Báo cáo không gửi kèm nội dung chat khách hàng.
                 </p>
+              </div>
+
+              {!canReportIncident ? (
+                <p style={{ fontSize: 13.5, color: "#475569", background: "#f8fafc", padding: 12, borderRadius: 10, border: "1px solid #e2e8f0" }}>
+                  Chỉ <strong>Quản trị viên (Admin)</strong> hoặc <strong>Quản lý (Manager)</strong> của doanh nghiệp mới có quyền gửi báo lỗi trực tiếp lên Chủ nền tảng. Vui lòng thông báo cho Quản trị viên của bạn.
+                </p>
+              ) : (
+                <>
+                  {reportNotice && (
+                    <div style={{ padding: "10px 12px", borderRadius: 10, background: "#ecfdf5", border: "1px solid #a7f3d0", color: "#065f46", fontSize: 13 }}>
+                      {reportNotice}
+                    </div>
+                  )}
+                  {reportError && (
+                    <div style={{ padding: "10px 12px", borderRadius: 10, background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", fontSize: 13 }}>
+                      {reportError}
+                    </div>
+                  )}
+                  <form onSubmit={submitIncident} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13, fontWeight: 600 }}>
+                      <span>Nhóm sự cố</span>
+                      <select
+                        value={category}
+                        onChange={(e) => setCategory(e.target.value)}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", background: "#fff", fontSize: 13.5 }}
+                      >
+                        <option value="ai_model">AI không phản hồi / chậm</option>
+                        <option value="channel">Lỗi kênh Email / Telegram</option>
+                        <option value="widget">Lỗi Chatbox Widget nhúng trên web</option>
+                        <option value="other">Sự cố kỹ thuật khác</option>
+                      </select>
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13, fontWeight: 600 }}>
+                      <span>Tiêu đề sự cố</span>
+                      <input
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="VD: AI không tự trả lời trên khung chat web"
+                        maxLength={200}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 13.5 }}
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13, fontWeight: 600 }}>
+                      <span>Mô tả chi tiết</span>
+                      <textarea
+                        rows={4}
+                        value={details}
+                        onChange={(e) => setDetails(e.target.value)}
+                        placeholder="Ghi rõ thời điểm gặp lỗi, mã ticket (nếu có) và triệu chứng..."
+                        maxLength={2000}
+                        style={{ padding: "8px 10px", borderRadius: 8, border: "1px solid #cbd5e1", fontSize: 13.5, resize: "vertical" }}
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      className="primary-button"
+                      disabled={submitting}
+                      style={{ justifyContent: "center" }}
+                    >
+                      {submitting ? "Đang gửi báo cáo..." : "Gửi báo cáo sự cố"}
+                    </button>
+                  </form>
+
+                  <div style={{ marginTop: 6 }}>
+                    <div className="help-section-label">LỊCH SỬ BÁO LỖI ĐÃ GỬI</div>
+                    {loadingIncidents ? (
+                      <p style={{ fontSize: 13, color: "#64748b" }}>Đang tải...</p>
+                    ) : myIncidents.length === 0 ? (
+                      <p style={{ fontSize: 13, color: "#64748b" }}>Doanh nghiệp chưa gửi báo lỗi nào.</p>
+                    ) : (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 8 }}>
+                        {myIncidents.map((inc) => (
+                          <div
+                            key={inc.incident_id}
+                            style={{ padding: 10, borderRadius: 10, border: "1px solid #e2e8f0", background: "#f8fafc", fontSize: 12.5 }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center" }}>
+                              <strong style={{ color: "#0f172a" }}>{inc.title}</strong>
+                              <span
+                                style={{
+                                  padding: "2px 8px",
+                                  borderRadius: 999,
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  background: inc.status === "resolved" ? "#dcfce7" : "#fef3c7",
+                                  color: inc.status === "resolved" ? "#166534" : "#92400e",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {inc.status === "resolved" ? "Đã xử lý" : "Đang chờ"}
+                              </span>
+                            </div>
+                            <p style={{ margin: "4px 0 0", color: "#475569" }}>{inc.details}</p>
+                            {inc.resolution_note && (
+                              <p style={{ margin: "6px 0 0", color: "#047857", fontWeight: 500 }}>
+                                Phản hồi Chủ nền tảng: {inc.resolution_note}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
               )}
             </div>
-          </section>
-          <div className="help-drawer-bottom">
-            <span className="help-online-status">
-              <i /> Đội ngũ kỹ thuật đang trực tuyến
-            </span>
-            <a
-              className="help-support-cta"
-              href="mailto:technical@helpdesk.com?subject=Ho%20tro%20ky%20thuat%20HelpDesk"
-            >
-              <Mail size={16} /> Gửi yêu cầu hỗ trợ cho Kỹ thuật
-              <ArrowRight size={15} />
-            </a>
-            <p>Phản hồi thường trong vòng một ngày làm việc.</p>
-          </div>
+          )}
         </div>
       </aside>
     </div>
@@ -2885,18 +3107,6 @@ function Sidebar({
               {badge && <span className="nav-badge">{badge}</span>}
             </button>
           ))}
-          {userDisplay.roleKey !== "platform_admin" && (
-            <a
-              href="/customer-portal"
-              target="_blank"
-              rel="noreferrer"
-              className="nav-item hd-portal-link"
-              title="Mở cổng gửi yêu cầu dành cho khách hàng"
-            >
-              <Globe2 size={18} aria-hidden="true" />
-              <span>Cổng khách hàng ↗</span>
-            </a>
-          )}
         </nav>
         <div className="sidebar-bottom">
           {userDisplay.roleKey !== "platform_admin" && (
@@ -2910,14 +3120,19 @@ function Sidebar({
               </span>
               <div>
                 <strong>Cần hỗ trợ?</strong>
-                <p>Hướng dẫn sử dụng nhanh.</p>
+                <p>Hướng dẫn &amp; báo lỗi nền tảng.</p>
               </div>
               <ArrowRight size={15} />
             </button>
           )}
         </div>
       </aside>
-      {helpOpen && <HelpDrawer onClose={() => setHelpOpen(false)} />}
+      {helpOpen && (
+        <HelpDrawer
+          currentUser={currentUser}
+          onClose={() => setHelpOpen(false)}
+        />
+      )}
       {createWorkspaceOpen && (
         <div
           className="workspace-modal-backdrop"

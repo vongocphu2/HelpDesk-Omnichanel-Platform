@@ -59,7 +59,7 @@ api.interceptors.response.use(
       localStorage.removeItem('token');
 
       const path = window.location.pathname.replace(/\/+$/, '') || '/';
-      const publicPaths = ['/', '/landing', '/login', '/register', '/portal', '/customer-portal'];
+      const publicPaths = ['/landing', '/login', '/register', '/portal', '/customer-portal'];
 
       if (!publicPaths.includes(path)) {
         window.location.assign('/login');
