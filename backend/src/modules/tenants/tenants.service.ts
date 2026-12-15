@@ -25,6 +25,7 @@ import {
   type PlanEntitlements,
   type PlanTier,
 } from '../../common/plans/plan-entitlements.js';
+import { seedDefaultSlaPoliciesForTenant } from '../../common/sla/sla.util.js';
 import type { CreateTenantDto } from './dto/create-tenant.dto.js';
 import type { UpdateTenantDto } from './dto/update-tenant.dto.js';
 
@@ -186,6 +187,8 @@ export class TenantsService {
                  ($1, 'Telegram Bot', 'telegram')`,
               [savedTenant.tenant_id],
             );
+
+            await seedDefaultSlaPoliciesForTenant(manager, savedTenant.tenant_id);
 
             if (!wantsAdmin || !dto.admin_email || !dto.admin_password) {
               return undefined;
@@ -389,9 +392,66 @@ export class TenantsService {
       urgent_tickets: tenantStats.reduce((sum, t) => sum + t.urgent_count, 0),
     };
 
+    let incidents: Array<{
+      incident_id: string;
+      tenant_id: string | null;
+      tenant_name: string | null;
+      tenant_slug: string | null;
+      source: string;
+      severity: string;
+      category: string;
+      error_code: string | null;
+      title: string;
+      details: string;
+      reporter_email: string | null;
+      status: string;
+      resolution_note: string | null;
+      resolved_at: Date | null;
+      occurrences: number;
+      last_occurred_at: Date;
+      created_at: Date;
+    }> = [];
+
+    if (this.dataSource) {
+      try {
+        incidents = await this.dataSource.query(`
+          SELECT
+            i.incident_id,
+            i.tenant_id,
+            t.name AS tenant_name,
+            t.slug AS tenant_slug,
+            i.source,
+            i.severity,
+            i.category,
+            i.error_code,
+            i.title,
+            i.details,
+            i.reporter_email,
+            i.status,
+            i.resolution_note,
+            i.resolved_at,
+            i.occurrences,
+            i.last_occurred_at,
+            i.created_at
+          FROM public.platform_incidents i
+          LEFT JOIN public.tenants t ON t.tenant_id = i.tenant_id
+          ORDER BY (i.status = 'open') DESC, i.last_occurred_at DESC
+          LIMIT 30
+        `);
+      } catch {
+        incidents = [];
+      }
+    }
+
+    const openIncidents = incidents.filter((i) => i.status === 'open').length;
+
     return {
-      summary,
+      summary: {
+        ...summary,
+        open_incidents: openIncidents,
+      },
       tenants: tenantStats,
+      incidents,
       infrastructure: {
         database: { status: dbStatus, latency_ms: dbLatencyMs },
         redis_configured: Boolean(
@@ -399,12 +459,87 @@ export class TenantsService {
             process.env.REDIS_HOST,
         ),
         ai_model:
-          this.configService?.get<string>('GEMINI_MODEL') ||
-          process.env.GEMINI_MODEL ||
-          'gemini-2.5-flash-lite',
+          this.configService?.get<string>('ai.model') ||
+          process.env.LLM_MODEL ||
+          'gemini-3.5-flash-lite',
+        ai_fallback_models:
+          this.configService?.get<string[]>('ai.fallbackModels') ?? [
+            'gemini-3.1-flash-lite',
+            'gemini-flash-lite-latest',
+          ],
         uptime_seconds: Math.floor(process.uptime()),
       },
     };
+  }
+
+  async reportTenantIncident(
+    user: AuthUser,
+    dto: { category: string; title: string; details: string },
+  ) {
+    if (!this.dataSource) {
+      throw new BadRequestException('Cơ sở dữ liệu chưa sẵn sàng');
+    }
+    const rows: Array<Record<string, unknown>> = await this.dataSource.query(
+      `INSERT INTO public.platform_incidents (
+         tenant_id, source, severity, category, title, details,
+         reporter_user_id, reporter_email, status
+       )
+       VALUES ($1::uuid, 'tenant_report', 'warning', $2, $3, $4, $5::uuid, $6, 'open')
+       RETURNING incident_id, tenant_id, source, severity, category, title, details,
+                 reporter_email, status, resolution_note, resolved_at, occurrences,
+                 last_occurred_at, created_at`,
+      [
+        user.tenant_id,
+        dto.category,
+        dto.title.trim(),
+        dto.details.trim(),
+        user.user_id,
+        user.email,
+      ],
+    );
+    return rows[0];
+  }
+
+  async listTenantIncidents(user: AuthUser) {
+    if (!this.dataSource) return [];
+    return this.dataSource.query(
+      `SELECT
+         incident_id, source, severity, category, title, details,
+         reporter_email, status, resolution_note, resolved_at, created_at
+       FROM public.platform_incidents
+       WHERE tenant_id = $1::uuid
+         AND source = 'tenant_report'
+       ORDER BY created_at DESC
+       LIMIT 20`,
+      [user.tenant_id],
+    );
+  }
+
+  async resolvePlatformIncident(
+    incidentId: string,
+    user: AuthUser,
+    resolutionNote?: string,
+  ) {
+    if (user.role !== 'platform_admin') {
+      throw new ForbiddenException('Chỉ Chủ nền tảng mới có quyền xử lý sự cố');
+    }
+    if (!this.dataSource) {
+      throw new BadRequestException('Cơ sở dữ liệu chưa sẵn sàng');
+    }
+    const rows: Array<Record<string, unknown>> = await this.dataSource.query(
+      `UPDATE public.platform_incidents
+       SET status = 'resolved',
+           resolution_note = $2,
+           resolved_by = $3::uuid,
+           resolved_at = NOW()
+       WHERE incident_id = $1::uuid
+       RETURNING incident_id, status, resolution_note, resolved_at`,
+      [incidentId, resolutionNote?.trim() || null, user.user_id],
+    );
+    if (!rows[0]) {
+      throw new NotFoundException('Không tìm thấy cảnh báo sự cố');
+    }
+    return rows[0];
   }
 
   async listStaff(tenantId: string) {

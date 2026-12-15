@@ -4,6 +4,7 @@ import { ModuleRef } from '@nestjs/core';
 import { DataSource, In, IsNull, Not } from 'typeorm';
 import { Ticket, TicketMessage, User } from '../../database/entities/index.js';
 import { withTenant } from '../../database/with-tenant.js';
+import { resolveSlaPolicyId } from '../../common/sla/sla.util.js';
 import { KnowledgeBaseService, type KbSearchResult, type RagRetrievalResult } from '../knowledge-base/knowledge-base.service.js';
 import { isVerifiedOrderSnapshot, resolveVerifiedShopOrder } from '../tickets/shop-order-lookup.js';
 import { AutoPilotService } from './auto-pilot.service.js';
@@ -277,6 +278,7 @@ export class DecisionGateService {
         snapshot.subject,
         snapshot.latest_message_content,
         {
+          tenantId,
           kbArticles: snapshot.kb_articles,
           ...(ragRetrieval ? { ragRetrieval } : {}),
           orderMetadata: snapshot.order_metadata,
@@ -382,7 +384,7 @@ export class DecisionGateService {
           ai_analyzed_at: new Date(),
           ai_next_attempt_at: null,
           ai_error: null,
-          ai_model: this.config.get<string>('ai.model') ?? null,
+          ai_model: result.model_used ?? this.config.get<string>('ai.model') ?? null,
           sentiment_label: result.sentiment,
           sentiment_score: result.confidence_score,
           urgency_score: 0.2,
@@ -486,6 +488,9 @@ export class DecisionGateService {
     // Transaction ghi đúng Shop
     const assignedAgentId = await withTenant(this.dataSource, tenantId, async (manager) => {
       const ticketRepo = manager.getRepository(Ticket);
+      const urgentSlaId = isUrgent
+        ? await resolveSlaPolicyId(manager, tenantId, 'urgent')
+        : null;
 
       const saved = await ticketRepo.update(
         {
@@ -500,12 +505,18 @@ export class DecisionGateService {
           ai_analyzed_at: new Date(),
           ai_next_attempt_at: null,
           ai_error: null,
-          ai_model: this.config.get<string>('ai.model') ?? null,
+          ai_model: result.model_used ?? this.config.get<string>('ai.model') ?? null,
           sentiment_label: result.sentiment,
           sentiment_score: result.confidence_score,
           urgency_score: urgencyScore,
           ai_reason: `[COPILOT] ${result.reason}`,
-          ...(isUrgent ? { priority: 'urgent', is_urgent_bumped: true } : {}),
+          ...(isUrgent
+            ? {
+                priority: 'urgent',
+                is_urgent_bumped: true,
+                ...(urgentSlaId ? { sla_id: urgentSlaId } : {}),
+              }
+            : {}),
           ...(snapshot.should_persist_order_metadata && snapshot.order_metadata
             ? { order_metadata: snapshot.order_metadata as never }
             : {}),

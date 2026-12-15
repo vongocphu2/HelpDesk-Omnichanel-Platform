@@ -89,6 +89,9 @@ export class Ticket {
 
     @Column({ type: 'timestamp', nullable: true })
     closed_at: Date | null;
+
+    @Column({ type: 'timestamp', nullable: true })
+    sla_breached_at: Date | null;
     // === CÁC TRƯỜNG PHỤC VỤ AI AUTO-PILOT ===
     @Column({ type: 'boolean', default: false })
     is_auto_resolved: boolean;

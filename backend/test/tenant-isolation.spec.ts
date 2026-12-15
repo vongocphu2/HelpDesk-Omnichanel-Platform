@@ -6,7 +6,6 @@ import { DataSource } from 'typeorm';
 import type { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import type { App } from 'supertest/types.js';
-import dataSource from '../src/database/data-source.js';
 import { HealthController } from '../src/modules/health/health.controller.js';
 import { HealthService } from '../src/modules/health/health.service.js';
 
@@ -31,8 +30,11 @@ testSuite(
   `Tenant isolation integration (${isDedicatedTestDatabase ? databaseName : 'skipped: set DB_DATABASE to helpdesk_task613_<timestamp>'})`,
   () => {
     let app: INestApplication<App> | undefined;
+    let dataSource: DataSource | undefined;
 
     beforeAll(async () => {
+      const dsModule = await import('../src/database/data-source.js');
+      dataSource = dsModule.default;
       await dataSource.initialize();
       const [database] = await dataSource.query(
         'SELECT current_database() AS name',
@@ -65,7 +67,7 @@ testSuite(
 
     afterAll(async () => {
       await app?.close();
-      if (dataSource.isInitialized) await dataSource.destroy();
+      if (dataSource?.isInitialized) await dataSource.destroy();
     });
 
     it('isolates Shop A and Shop B reads and writes with forced RLS', async () => {
@@ -81,7 +83,7 @@ testSuite(
         slug: `task613-b-${runId}`,
         siteKey: `pk_${randomUUID()}`,
       };
-      const runner = dataSource.createQueryRunner();
+      const runner = dataSource!.createQueryRunner();
 
       await runner.connect();
       try {

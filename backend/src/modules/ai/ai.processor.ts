@@ -14,6 +14,7 @@ import { withTenant } from '../../database/with-tenant.js';
 import { Job } from 'bullmq';
 import { AI_QUEUE_NAME, AI_JOB_TRIAGE } from './ai.constants.js';
 import { DecisionGateService } from './decision-gate.service.js';
+import { recordSystemIncident } from '../../common/incidents/platform-incident.util.js';
 
 /** Cấu trúc dữ liệu mà mỗi job mang theo */
 export interface AiTriageJobData {
@@ -126,6 +127,7 @@ export class AiProcessor extends WorkerHost {
                   assigned_agent_id: true,
                   priority: true,
                   is_urgent_bumped: true,
+                  ai_auto_reply_paused: true,
                 },
               });
 
@@ -161,16 +163,64 @@ export class AiProcessor extends WorkerHost {
                     priority: current.priority,
                     is_urgent_bumped: current.is_urgent_bumped,
                     assigned_agent_id: assignedAgentId,
+                    ai_auto_reply_paused: Boolean(current.ai_auto_reply_paused),
                   }
                 : null;
             });
 
+            // Cảnh báo tự động về Chủ nền tảng (Platform Owner) khi AI lỗi hoàn toàn sau mọi lần retry
+            const errCode =
+              typeof error?.code === 'string' && error.code
+                ? error.code
+                : 'AI_QUEUE_FAILED';
+            void recordSystemIncident(this.dataSource, {
+              tenantId,
+              severity: 'critical',
+              category: 'ai_model',
+              errorCode: errCode,
+              title: `AI xử lý thất bại hoàn toàn trên ticket ${ticketCode} (${errCode})`,
+              details: `Tất cả model AI và ${job.opts.attempts ?? 1} lượt retry đều lỗi: ${error?.message || 'Unknown error'}. Hệ thống đã tự chuyển ticket cho nhân viên CSKH và gửi câu trấn an cho khách.`,
+            });
+
             if (fallbackResult) {
+              // Gửi câu trấn an dự phòng để khách không bị treo trắng ở khung chat
+              if (!fallbackResult.ai_auto_reply_paused) {
+                try {
+                  const { OutboundDispatcherService } = await import(
+                    '../tickets/outbound-dispatcher.service.js'
+                  );
+                  const dispatcher = this.moduleRef.get(OutboundDispatcherService, {
+                    strict: false,
+                  });
+                  if (dispatcher) {
+                    await dispatcher.sendReply(
+                      fallbackResult.ticket_id,
+                      null,
+                      {
+                        content: `Chào bạn, yêu cầu ${fallbackResult.ticket_code} của bạn đã được tiếp nhận và chuyển ngay đến nhân viên CSKH. Nhân viên sẽ kiểm tra và phản hồi bạn trong giây lát!`,
+                        is_ai_draft: false,
+                      },
+                      tenantId,
+                    );
+                  }
+                } catch {
+                  // Không làm hỏng luồng fallback nếu outbound lỗi hoặc thiếu trong unit test
+                }
+              }
+
               try {
                 const { TicketsGateway } = await import(
                   '../tickets/tickets.gateway.js'
                 );
                 const gateway = this.moduleRef.get(TicketsGateway, { strict: false });
+                gateway?.emitTyping?.({
+                  tenant_id: tenantId,
+                  ticket_id: fallbackResult.ticket_id,
+                  ticket_code: fallbackResult.ticket_code,
+                  sender_type: 'ai',
+                  sender_name: 'Trợ lý AI',
+                  is_typing: false,
+                });
                 gateway?.emitTicketUpdated({
                   tenant_id: tenantId,
                   ticket_id: fallbackResult.ticket_id,

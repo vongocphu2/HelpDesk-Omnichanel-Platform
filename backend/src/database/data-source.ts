@@ -26,6 +26,8 @@ import { AddTicketCollaborators1797200000000 } from './migrations/1797200000000-
 import { AddRagVectorChunksAndAudit1797300000000 } from './migrations/1797300000000-AddRagVectorChunksAndAudit.js';
 import { AddTenantPlanTiers1797400000000 } from './migrations/1797400000000-AddTenantPlanTiers.js';
 import { EnsureCoreRoles1797500000000 } from './migrations/1797500000000-EnsureCoreRoles.js';
+import { SeedDefaultSlaPolicies1797600000000 } from './migrations/1797600000000-SeedDefaultSlaPolicies.js';
+import { CreatePlatformIncidents1797700000000 } from './migrations/1797700000000-CreatePlatformIncidents.js';
 import { CreateInitialSchema1793000000000 } from './migrations/1793000000000-CreateInitialSchema.js';
 
 await ConfigModule.forRoot({
@@ -86,5 +88,7 @@ export default new DataSource({
       AddRagVectorChunksAndAudit1797300000000,
       AddTenantPlanTiers1797400000000,
       EnsureCoreRoles1797500000000,
+      SeedDefaultSlaPolicies1797600000000,
+      CreatePlatformIncidents1797700000000,
     ],
 });

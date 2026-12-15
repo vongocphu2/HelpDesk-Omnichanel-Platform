@@ -70,6 +70,10 @@ export default () => {
                 ? process.env.GEMINI_API_KEY
                 : provider === 'openai' ? process.env.OPENAI_API_KEY : '')?.trim() || '',
             model: process.env.LLM_MODEL || (provider === 'gemini' ? 'gemini-3.5-flash-lite' : 'gpt-4.1-mini'),
+            fallbackModels: (process.env.LLM_FALLBACK_MODELS || (provider === 'gemini' ? 'gemini-3.1-flash-lite,gemini-flash-lite-latest' : ''))
+                .split(',')
+                .map((m) => m.trim())
+                .filter(Boolean),
             timeoutMs: 60000,
             urgencyThreshold: 0.8,
         },

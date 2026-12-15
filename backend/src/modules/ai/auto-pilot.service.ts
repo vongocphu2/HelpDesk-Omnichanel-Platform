@@ -1,5 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { DataSource } from 'typeorm';
+import {
+  buildGeminiModelChain,
+  recordSystemIncident,
+} from '../../common/incidents/platform-incident.util.js';
 import {
   KnowledgeBaseService,
   type KbSearchResult,
@@ -35,6 +40,7 @@ export interface AutoPilotResult {
   reason: string;             // giải thích quyết định
   used_chunk_ids?: string[];  // các chunk_id được LLM trích dẫn và đã xác thực
   rag_audit?: RagAuditSummary;
+  model_used?: string;        // model thực tế đã phản hồi (model chính hoặc dự phòng)
 }
 
 export interface VerifiedOrderContext {
@@ -47,6 +53,7 @@ export interface VerifiedOrderContext {
 }
 
 export interface AnalyzeOptions {
+  tenantId?: string;
   kbArticles?: KbSearchResult[];
   ragRetrieval?: RagRetrievalResult;
   orderMetadata?: Record<string, unknown> | null;
@@ -92,6 +99,7 @@ export class AutoPilotService {
   constructor(
     private readonly config: ConfigService,
     private readonly kbService: KnowledgeBaseService,
+    @Optional() private readonly dataSource?: DataSource,
   ) {}
 
   /* -----------------------------------------------------------------------
@@ -315,7 +323,7 @@ export class AutoPilotService {
 
     try {
       const prompt = this.buildPrompt(subject, content, kbContext, orderContext);
-      const raw = await this.callGemini(prompt);
+      const { text: raw, usedModel } = await this.callGemini(prompt, options?.tenantId);
       const resultRaw = this.parseResult(raw);
       const isUrgent = sensitiveCheck.hasSensitive || (resultRaw.is_urgent ?? false);
       const isSensitiveCategory = SENSITIVE_CATEGORIES.includes(resultRaw.category);
@@ -372,6 +380,7 @@ export class AutoPilotService {
         draft_reply: draftReply,
         used_chunk_ids: verifiedUsedIds,
         rag_audit: buildAudit(verifiedUsedIds),
+        model_used: usedModel,
         reason: citationRejectionNote
           ? `${resultRaw.reason ? `${resultRaw.reason}. ` : ''}${citationRejectionNote}`
           : resultRaw.reason,
@@ -469,6 +478,7 @@ export class AutoPilotService {
       reason: '',
       ...(partialResult?.used_chunk_ids ? { used_chunk_ids: partialResult.used_chunk_ids } : {}),
       ...(partialResult?.rag_audit ? { rag_audit: partialResult.rag_audit } : {}),
+      ...(partialResult?.model_used ? { model_used: partialResult.model_used } : {}),
     };
 
     const reasonParts: string[] = [];
@@ -546,49 +556,107 @@ QUY TẮC NGHIỆP VỤ BẮT BUỘC:
 
   /* -----------------------------------------------------------------------
    * Gọi API Gemini (temperature = 0.1 để chống bịa và ổn định JSON)
+   * Có chuỗi model dự phòng tự động khi model chính bị Google 503/429/timeout.
    * --------------------------------------------------------------------- */
-  private async callGemini(prompt: string): Promise<string> {
+  private async callGemini(
+    prompt: string,
+    tenantId?: string,
+  ): Promise<{ text: string; usedModel: string }> {
     const apiKey = this.config.get<string>('ai.apiKey');
-    const model = this.config.get<string>('ai.model');
-    if (!apiKey || !model || this.config.get<string>('ai.provider') !== 'gemini') {
+    const primaryModel = this.config.get<string>('ai.model');
+    if (!apiKey || !primaryModel || this.config.get<string>('ai.provider') !== 'gemini') {
       throw new TriageError('AI_NOT_CONFIGURED', false);
     }
 
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey.trim(),
-        },
-        signal: AbortSignal.timeout(30000),
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: {
-            maxOutputTokens: 1024,
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-          },
-        }),
-      },
+    const modelChain = buildGeminiModelChain(
+      primaryModel,
+      this.config.get<string[]>('ai.fallbackModels'),
     );
 
-    if (!response.ok) {
-      throw new TriageError(`AI_HTTP_${response.status}`);
+    let firstTransientError: unknown = null;
+    let firstErrorCode = '';
+
+    for (let i = 0; i < modelChain.length; i++) {
+      const candidateModel = modelChain[i];
+      try {
+        const response = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-goog-api-key': apiKey.trim(),
+            },
+            signal: AbortSignal.timeout(22000),
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: {
+                maxOutputTokens: 1024,
+                temperature: 0.1,
+                responseMimeType: 'application/json',
+              },
+            }),
+          },
+        );
+
+        if (!response.ok) {
+          const err = new TriageError(`AI_HTTP_${response.status}`);
+          const isFallbackable = [404, 429, 500, 502, 503, 504].includes(response.status);
+          if (isFallbackable && i < modelChain.length - 1) {
+            if (!firstTransientError) {
+              firstTransientError = err;
+              firstErrorCode = err.code;
+            }
+            this.logger.warn(
+              `[AI FALLBACK] Model ${candidateModel} trả HTTP ${response.status} — chuyển thử ${modelChain[i + 1]}`,
+            );
+            continue;
+          }
+          throw firstTransientError ?? err;
+        }
+
+        const payload = (await response.json()) as {
+          candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
+        };
+        const candidate = payload.candidates?.[0];
+        if (candidate?.finishReason !== 'STOP') throw new TriageError('AI_INCOMPLETE_OR_BLOCKED');
+        const text = (candidate.content?.parts ?? [])
+          .filter((part) => !part.thought)
+          .map((p) => p.text ?? '')
+          .join('');
+
+        if (!text.trim()) throw new TriageError('AI_EMPTY_RESPONSE');
+
+        if (i > 0) {
+          void recordSystemIncident(this.dataSource, {
+            tenantId,
+            severity: 'warning',
+            category: 'ai_model',
+            errorCode: firstErrorCode || 'AI_MODEL_FALLBACK',
+            title: `Model AI chính (${primaryModel}) lỗi — đã tự chuyển dự phòng sang ${candidateModel}`,
+            details: `Model chính ${primaryModel} gặp sự cố (${firstErrorCode || 'timeout/503'}). Hệ thống đã tự động dùng ${candidateModel} để khách vẫn nhận phản hồi bình thường.`,
+          });
+        }
+
+        return { text, usedModel: candidateModel };
+      } catch (err) {
+        const isTimeout =
+          err instanceof Error && ['TimeoutError', 'AbortError'].includes(err.name);
+        if (isTimeout && i < modelChain.length - 1) {
+          if (!firstTransientError) {
+            firstTransientError = err;
+            firstErrorCode = 'AI_TIMEOUT';
+          }
+          this.logger.warn(
+            `[AI FALLBACK] Model ${candidateModel} timeout — chuyển thử ${modelChain[i + 1]}`,
+          );
+          continue;
+        }
+        throw firstTransientError ?? err;
+      }
     }
 
-    const payload = (await response.json()) as {
-      candidates?: { finishReason?: string; content?: { parts?: { text?: string; thought?: boolean }[] } }[];
-    };
-    const candidate = payload.candidates?.[0];
-    if (candidate?.finishReason !== 'STOP') throw new TriageError('AI_INCOMPLETE_OR_BLOCKED');
-    const text = (candidate.content?.parts ?? []).filter(part => !part.thought)
-      .map((p) => p.text ?? '')
-      .join('');
-
-    if (!text.trim()) throw new TriageError('AI_EMPTY_RESPONSE');
-    return text;
+    throw firstTransientError ?? new TriageError('AI_HTTP_503');
   }
 
   /* -----------------------------------------------------------------------
