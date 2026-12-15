@@ -172,6 +172,7 @@ function getUserDisplay(user) {
     roleLabel,
     initials,
     color: member.color || "mint",
+    avatarUrl: user?.avatar_url || null,
   };
 }
 
@@ -2528,13 +2529,22 @@ function InboxScreen({ initialQuery = "", currentUser, onDetailOpenChange }) {
   );
 }
 
-function Avatar({ initials, color = "mint", small = false, title }) {
+function Avatar({ initials, color = "mint", small = false, title, src }) {
   return (
     <span
       className={`avatar avatar-${color} ${small ? "avatar-small" : ""}`}
       title={title}
+      style={src ? { padding: 0, overflow: "hidden" } : undefined}
     >
-      {initials}
+      {src ? (
+        <img
+          src={src}
+          alt={title || "Avatar"}
+          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+        />
+      ) : (
+        initials
+      )}
     </span>
   );
 }
@@ -3699,6 +3709,7 @@ function Header({
               color={userDisplay.color}
               small
               title={userDisplay.name}
+              src={userDisplay.avatarUrl}
             />
             <span className="topbar-user-copy">
               <strong>{userDisplay.name}</strong>
@@ -5937,6 +5948,7 @@ function App() {
             focusPassword={focusPassword}
             currentUser={currentUser}
             tenantName={tenantInfo?.name || ""}
+            onProfileUpdated={(updated) => setCurrentUser(updated)}
           />
         ) : (
           <div className="dashboard-content section-content">

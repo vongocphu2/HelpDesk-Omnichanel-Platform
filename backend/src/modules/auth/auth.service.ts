@@ -1,11 +1,12 @@
 import {
+    BadRequestException,
     Injectable,
     UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { compare } from 'bcryptjs';
+import { compare, hash } from 'bcryptjs';
 import { SignJWT, jwtVerify } from 'jose';
 import { Tenant } from '../../database/entities/tenant.entity.js';
 import { User } from '../../database/entities/user.entity.js';
@@ -30,7 +31,19 @@ export interface AuthUser {
     full_name: string;
     email: string | null;
     role: string;
+    avatar_url?: string | null;
 }
+
+export interface UpdateProfileInput {
+    full_name?: string;
+    avatar_url?: string | null;
+    current_password?: string;
+    new_password?: string;
+}
+
+const MAX_AVATAR_DATA_URL_LENGTH = 500_000;
+const VALID_AVATAR_DATA_URL =
+    /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
 @Injectable()
 export class AuthService {
@@ -86,6 +99,7 @@ export class AuthService {
             full_name: user.full_name,
             email: user.email,
             role: normalizeRole(user.role?.role_name),
+            avatar_url: user.avatar_url ?? null,
         };
     }
 
@@ -256,5 +270,91 @@ export class AuthService {
         }
 
         return this.toAuthUser(user);
+    }
+
+    async updateProfile(
+        authUser: AuthUser,
+        input: UpdateProfileInput,
+    ): Promise<AuthUser> {
+        const nextFullName =
+            input.full_name !== undefined ? input.full_name.trim() : undefined;
+        if (nextFullName !== undefined && (nextFullName.length < 2 || nextFullName.length > 150)) {
+            throw new BadRequestException('Họ và tên phải từ 2 đến 150 ký tự.');
+        }
+
+        let nextAvatarUrl: string | null | undefined = undefined;
+        if (input.avatar_url !== undefined) {
+            if (input.avatar_url === null || input.avatar_url.trim() === '') {
+                nextAvatarUrl = null;
+            } else {
+                const cleaned = input.avatar_url.trim();
+                const isSafeDataUrl =
+                    cleaned.length <= MAX_AVATAR_DATA_URL_LENGTH &&
+                    VALID_AVATAR_DATA_URL.test(cleaned);
+                const isSafeHttpsUrl =
+                    cleaned.length <= 1000 && /^https:\/\/[^\s]+$/i.test(cleaned);
+                if (!isSafeDataUrl && !isSafeHttpsUrl) {
+                    throw new BadRequestException(
+                        'Ảnh đại diện phải là định dạng PNG/JPEG/WebP/GIF hợp lệ (tối đa ~350KB sau nén) hoặc link HTTPS.',
+                    );
+                }
+                nextAvatarUrl = cleaned;
+            }
+        }
+
+        const wantsPasswordChange =
+            Boolean(input.current_password) || Boolean(input.new_password);
+        if (wantsPasswordChange) {
+            if (!input.current_password || !input.new_password) {
+                throw new BadRequestException(
+                    'Vui lòng nhập đầy đủ mật khẩu hiện tại và mật khẩu mới.',
+                );
+            }
+            if (
+                input.new_password.length < 8 ||
+                Buffer.byteLength(input.new_password, 'utf8') > 72
+            ) {
+                throw new BadRequestException(
+                    'Mật khẩu mới phải từ 8 đến 72 ký tự.',
+                );
+            }
+        }
+
+        return withTenant(this.dataSource, authUser.tenant_id, async (manager) => {
+            const userRepo = manager.getRepository(User);
+            const user = await userRepo
+                .createQueryBuilder('user')
+                .addSelect('user.password_hash')
+                .leftJoinAndSelect('user.role', 'role')
+                .where('user.user_id = :userId', { userId: authUser.user_id })
+                .andWhere('user.tenant_id = :tenantId', {
+                    tenantId: authUser.tenant_id,
+                })
+                .getOne();
+
+            if (!user || user.status !== 'active') {
+                throw new UnauthorizedException('Tài khoản không còn quyền truy cập');
+            }
+
+            if (wantsPasswordChange) {
+                const ok = user.password_hash
+                    ? await compare(input.current_password!, user.password_hash)
+                    : false;
+                if (!ok) {
+                    throw new BadRequestException('Mật khẩu hiện tại không đúng.');
+                }
+                user.password_hash = await hash(input.new_password!, 10);
+            }
+
+            if (nextFullName !== undefined) {
+                user.full_name = nextFullName;
+            }
+            if (nextAvatarUrl !== undefined) {
+                user.avatar_url = nextAvatarUrl;
+            }
+
+            await userRepo.save(user);
+            return this.toAuthUser(user);
+        });
     }
 }
