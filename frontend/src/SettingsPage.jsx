@@ -108,7 +108,36 @@ function mapRoleLabel(roleInput) {
   return "Nhân viên CSKH";
 }
 
-function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUser, tenantName = "" }) {
+function compressAvatarFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Không đọc được file ảnh."));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Tệp không phải ảnh hợp lệ."));
+      img.onload = () => {
+        const maxSide = 256;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round(img.width * scale));
+        const height = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.85));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUser, tenantName = "", onProfileUpdated }) {
   const roleKey = String(currentUser?.role || "admin").toLowerCase();
   const isPlatformAdmin = roleKey === "platform_admin";
   const isAdmin = roleKey === "admin";
@@ -133,7 +162,8 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
     email: currentUser?.email || "",
     role: currentUser?.roleLabel || mapRoleLabel(currentUser?.role),
   });
-  const [avatar, setAvatar] = useState("");
+  const [avatar, setAvatar] = useState(currentUser?.avatar_url || "");
+  const [profileSaving, setProfileSaving] = useState(false);
   const [passwords, setPasswords] = useState({
     current: "",
     next: "",
@@ -193,6 +223,7 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
         email: currentUser.email || "",
         role: currentUser.roleLabel || mapRoleLabel(currentUser.role),
       });
+      setAvatar(currentUser.avatar_url || "");
     }
   }, [currentUser]);
 
@@ -378,8 +409,9 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
     window.setTimeout(() => setSavedMessage(""), 3200);
   };
 
-  const saveProfile = (event) => {
+  const saveProfile = async (event) => {
     event.preventDefault();
+    if (profileSaving) return;
     const hasPasswordInput = Object.values(passwords).some(Boolean);
     if (
       hasPasswordInput &&
@@ -395,16 +427,71 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
       showSaved("Mật khẩu mới và xác nhận chưa khớp.", "error");
       return;
     }
-    setPasswords({ current: "", next: "", confirm: "" });
-    showSaved("Thông tin hồ sơ đã được lưu.");
+    if (hasPasswordInput && passwords.next.length < 8) {
+      showSaved("Mật khẩu mới cần tối thiểu 8 ký tự.", "error");
+      return;
+    }
+    setProfileSaving(true);
+    try {
+      const payload = {
+        full_name: profile.name.trim(),
+        ...(avatar ? { avatar_url: avatar } : {}),
+        ...(hasPasswordInput
+          ? {
+              current_password: passwords.current,
+              new_password: passwords.next,
+            }
+          : {}),
+      };
+      const res = await api.patch("/auth/me", payload);
+      const updatedUser = res?.data ?? res;
+      if (updatedUser?.user_id) {
+        onProfileUpdated?.(updatedUser);
+      }
+      setPasswords({ current: "", next: "", confirm: "" });
+      showSaved(
+        hasPasswordInput
+          ? "Đã lưu hồ sơ và đổi mật khẩu thành công."
+          : "Thông tin hồ sơ đã được lưu vào hệ thống.",
+      );
+    } catch (err) {
+      const msg =
+        err?.response?.data?.message ||
+        err?.message ||
+        "Không thể lưu hồ sơ cá nhân.";
+      showSaved(Array.isArray(msg) ? msg.join(". ") : msg, "error");
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
-  const updateAvatar = (event) => {
+  const updateAvatar = async (event) => {
     const file = event.target.files?.[0];
+    event.target.value = "";
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => setAvatar(String(reader.result));
-    reader.readAsDataURL(file);
+    if (file.size > 8 * 1024 * 1024) {
+      showSaved("Ảnh đại diện quá lớn (tối đa 8 MB).", "error");
+      return;
+    }
+    setProfileSaving(true);
+    try {
+      const compressed = await compressAvatarFile(file);
+      setAvatar(compressed);
+      const res = await api.patch("/auth/me", { avatar_url: compressed });
+      const updatedUser = res?.data ?? res;
+      if (updatedUser?.user_id) {
+        onProfileUpdated?.(updatedUser);
+      }
+      showSaved("Đã lưu ảnh đại diện mới.");
+    } catch (err) {
+      const msg =
+        err?.response?.data?.message ||
+        err?.message ||
+        "Không thể lưu ảnh đại diện.";
+      showSaved(Array.isArray(msg) ? msg.join(". ") : msg, "error");
+    } finally {
+      setProfileSaving(false);
+    }
   };
 
   const toggleNotification = (notificationId) => {
@@ -545,14 +632,12 @@ function SettingsPage({ defaultTab = "profile", focusPassword = false, currentUs
                       />
                     </label>
                     <label className="settings-field">
-                      <span>Email</span>
+                      <span>Email đăng nhập</span>
                       <input
-                        required
                         type="email"
                         value={profile.email}
-                        onChange={(event) =>
-                          setProfile({ ...profile, email: event.target.value })
-                        }
+                        readOnly
+                        title="Email đăng nhập do Quản trị viên cấp"
                       />
                     </label>
                     <label className="settings-field">

@@ -5,10 +5,13 @@ import {
     Header,
     HttpCode,
     HttpStatus,
+    Patch,
     Post,
     Req,
     UseGuards,
+    ValidationPipe,
 } from '@nestjs/common';
+import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
 import {
     ApiBearerAuth,
     ApiOperation,
@@ -20,6 +23,30 @@ import { AuthGuard } from './auth.guard.js';
 import type { AuthenticatedRequest } from './auth.guard.js';
 import { LoginDto } from './dto/login.dto.js';
 import { ThrottlerGuard } from '@nestjs/throttler';
+
+class UpdateProfileDto {
+    @IsOptional()
+    @IsString()
+    @MinLength(2)
+    @MaxLength(150)
+    full_name?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(500000)
+    avatar_url?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(72)
+    current_password?: string;
+
+    @IsOptional()
+    @IsString()
+    @MinLength(8)
+    @MaxLength(72)
+    new_password?: string;
+}
 
 @ApiTags('Auth')
 @Controller('auth')
@@ -55,6 +82,24 @@ export class AuthController {
         return {
             statusCode: HttpStatus.OK,
             data: request.user,
+        };
+    }
+
+    @Patch('me')
+    @UseGuards(AuthGuard)
+    @ApiBearerAuth()
+    @Header('Cache-Control', 'no-store')
+    @ApiOperation({ summary: 'Cập nhật hồ sơ cá nhân (họ tên, avatar, mật khẩu)' })
+    async updateMe(
+        @Req() request: AuthenticatedRequest,
+        @Body(new ValidationPipe({ whitelist: true, transform: true }))
+        dto: UpdateProfileDto,
+    ) {
+        const updated = await this.authService.updateProfile(request.user, dto);
+        return {
+            statusCode: HttpStatus.OK,
+            message: 'Đã lưu thông tin hồ sơ cá nhân.',
+            data: updated,
         };
     }
 }
