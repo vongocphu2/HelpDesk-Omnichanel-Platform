@@ -1729,8 +1729,8 @@ export class TicketsService {
         `SELECT tenant_id FROM public.tenants WHERE status = 'active'`,
       );
       for (const { tenant_id: tenantId } of tenants) {
-        const breached = await withTenant(dataSource, tenantId, async (manager) =>
-          manager.query<Array<{ ticket_id: string; ticket_code: string; status: string; priority: string }>>(
+        const rawBreached = await withTenant(dataSource, tenantId, async (manager) =>
+          manager.query(
             `UPDATE public.tickets t
              SET sla_breached_at = CURRENT_TIMESTAMP
              FROM public.sla_policies sp
@@ -1755,7 +1755,22 @@ export class TicketsService {
           ),
         );
 
-        for (const row of breached) {
+        // TypeORM PG driver trả về [rows, rowCount] cho câu lệnh UPDATE ... RETURNING
+        const breachedRows: Array<{
+          ticket_id: string;
+          ticket_code: string;
+          status: string;
+          priority: string;
+        }> = Array.isArray(rawBreached)
+          ? Array.isArray(rawBreached[0])
+            ? rawBreached[0]
+            : rawBreached.filter(
+                (item): item is { ticket_id: string; ticket_code: string; status: string; priority: string } =>
+                  Boolean(item && typeof item === 'object' && 'ticket_id' in item),
+              )
+          : [];
+
+        for (const row of breachedRows) {
           this.logger.warn(
             `[SLA BREACH] Ticket ${row.ticket_code} (tenant=${tenantId}) đã vượt hạn phản hồi SLA`,
           );
