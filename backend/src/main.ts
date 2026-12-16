@@ -1,3 +1,5 @@
+import dns from 'node:dns';
+import net from 'node:net';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -5,6 +7,11 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import pg from 'pg';
 import { AppModule } from './app.module.js';
 import type { NestExpressApplication } from '@nestjs/platform-express';
+
+// Ưu tiên IPv4 & tắt Happy Eyeballs 250ms mặc định của Node 22 để tránh lỗi
+// NET_ETIMEDOUT khi Docker/VPS không có IPv6 route ra api.telegram.org (RTT > 250ms).
+dns.setDefaultResultOrder('ipv4first');
+net.setDefaultAutoSelectFamily(false);
 
 // Thiết lập TypeParser cho PostgreSQL TIMESTAMP WITHOUT TIME ZONE (OID 1114)
 // PostgreSQL lưu timestamp dạng UTC từ CURRENT_TIMESTAMP. Parser này đảm bảo Node.js
