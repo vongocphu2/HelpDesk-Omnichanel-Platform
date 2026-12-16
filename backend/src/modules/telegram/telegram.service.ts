@@ -243,41 +243,72 @@ export class TelegramService implements OnModuleInit, OnModuleDestroy {
     replyMarkup?: Record<string, unknown>,
   ): Promise<void> {
     const htmlText = formatTelegramHtml(text);
-    try {
-      const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        signal: AbortSignal.timeout(15000),
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: htmlText,
-          parse_mode: 'HTML',
-          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-        }),
-      });
-      const payload = (await response.json()) as { ok?: boolean };
-      if (response.ok && payload.ok === true) {
-        return;
+    const maxAttempts = 3;
+    let lastReason = 'UNKNOWN';
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+          method: 'POST',
+          signal: AbortSignal.timeout(15000),
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: chatId,
+            text: htmlText,
+            parse_mode: 'HTML',
+            ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+          }),
+        });
+        const payload = (await response.json().catch(() => ({}))) as {
+          ok?: boolean;
+          description?: string;
+        };
+        if (response.ok && payload.ok === true) {
+          return;
+        }
+        lastReason = `HTTP_${response.status}:${payload.description || 'no_desc'}`;
+
+        // Fallback sang plain text nếu Telegram từ chối định dạng HTML (400)
+        if (response.status === 400) {
+          const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            signal: AbortSignal.timeout(15000),
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: chatId,
+              text,
+              ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
+            }),
+          });
+          const fallbackPayload = (await fallbackRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            description?: string;
+          };
+          if (fallbackRes.ok && fallbackPayload.ok === true) {
+            return;
+          }
+          lastReason = `FALLBACK_HTTP_${fallbackRes.status}:${fallbackPayload.description || 'no_desc'}`;
+          // Nếu lỗi 400 do payload (VD URL button không hợp lệ) thì không retry vô ích
+          break;
+        }
+      } catch (err) {
+        const code =
+          (err as { cause?: { code?: string }; code?: string })?.cause?.code ||
+          (err as { code?: string })?.code ||
+          (err instanceof Error ? err.name : 'NETWORK_ERR');
+        lastReason = `NET_${code}`;
       }
-      // Fallback sang plain text nếu Telegram từ chối định dạng HTML
-      const fallbackRes = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-        method: 'POST',
-        signal: AbortSignal.timeout(15000),
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text,
-          ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
-        }),
-      });
-      const fallbackPayload = (await fallbackRes.json()) as { ok?: boolean };
-      if (!fallbackRes.ok || fallbackPayload.ok !== true) {
-        throw new Error('TELEGRAM_DELIVERY_FAILED');
+
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 450 * attempt));
       }
-    } catch {
-      // Never expose a fetch error containing the bot token in its URL.
-      throw new Error('TELEGRAM_DELIVERY_FAILED');
     }
+
+    // Never expose the bot token in logs
+    this.logger.warn(
+      `[TELEGRAM SEND FAILED] chat_id=${chatId}; reason=${lastReason}`,
+    );
+    throw new Error('TELEGRAM_DELIVERY_FAILED');
   }
 
   async sendTelegramPhoto(
