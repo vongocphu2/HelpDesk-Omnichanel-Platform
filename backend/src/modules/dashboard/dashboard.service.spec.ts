@@ -34,7 +34,7 @@ describe('DashboardService (Task 6.5 tenant-scoped summary)', () => {
         { label: 'frustrated', count: 2 },
         { label: 'unclassified', count: 2 },
       ],
-      [{ eligible: 4, met: 3 }],
+      [{ eligible: 4, met: 3, avg_first_response_minutes: 4.5 }],
     ]);
 
     const summary = await service.getSummary(tenantId, {
@@ -69,6 +69,7 @@ describe('DashboardService (Task 6.5 tenant-scoped summary)', () => {
         eligible: 4,
         met: 3,
         rate_percent: 75,
+        avg_first_response_minutes: 4.5,
       },
     });
   });
@@ -79,7 +80,7 @@ describe('DashboardService (Task 6.5 tenant-scoped summary)', () => {
       [{ total_tickets: 0, urgent_tickets: 0, ai_urgent_bumped_tickets: 0 }],
       [],
       [],
-      [{ eligible: 0, met: 0 }],
+      [{ eligible: 0, met: 0, avg_first_response_minutes: null }],
     ]);
 
     const summary = await service.getSummary(tenantId, {});
@@ -94,6 +95,7 @@ describe('DashboardService (Task 6.5 tenant-scoped summary)', () => {
         eligible: 0,
         met: 0,
         rate_percent: null,
+        avg_first_response_minutes: null,
       },
     });
   });
