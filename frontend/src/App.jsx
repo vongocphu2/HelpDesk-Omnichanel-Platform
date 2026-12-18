@@ -5433,38 +5433,6 @@ function AuthPage({ mode, onLogin }) {
             </button>
           </form>
 
-          {!isRegister && (
-            <div className="quick-login-panel">
-              <div className="quick-login-heading">
-                <span>Chọn nhanh tài khoản mẫu</span>
-                <small>Theo vai trò</small>
-              </div>
-              {teamMembers.map((member) => (
-                <button
-                  className="quick-login-button"
-                  type="button"
-                  key={member.email}
-                  onClick={() => {
-                    setEmail(member.email);
-                    setError("");
-                    setNotice(`Đã chọn tài khoản ${member.roleLabel} (${member.email}). Nhập mật khẩu để đăng nhập.`);
-                    document.getElementById("authPassword")?.focus();
-                  }}
-                >
-                  <Avatar initials={member.initials} color={member.color} small />
-                  <span className="quick-login-copy">
-                    <span className="quick-login-top">
-                      <strong>{member.name}</strong>
-                      <span className="quick-login-role">{member.roleLabel}</span>
-                    </span>
-                    <small>{member.email}</small>
-                  </span>
-                  <ArrowRight size={15} />
-                </button>
-              ))}
-            </div>
-          )}
-
           <p className="auth-switch">
             {isRegister ? "Đã có tài khoản?" : "Chưa có tài khoản?"}{" "}
             <Link to={isRegister ? "/login" : "/register"}>
