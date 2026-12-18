@@ -219,7 +219,6 @@ const FAQ_ITEMS = [
 
 export default function LandingPage({ isAuthenticated = false }) {
   const navigate = useNavigate();
-  const [bannerOpen, setBannerOpen] = useState(true);
   const [workEmail, setWorkEmail] = useState("");
   const [activeChannel, setActiveChannel] = useState("web");
   const [activeScreen, setActiveScreen] = useState("inbox");
@@ -270,29 +269,6 @@ export default function LandingPage({ isAuthenticated = false }) {
 
   return (
     <div className="lp-page">
-      {bannerOpen && (
-        <div className="lp-announcement" role="region" aria-label="Thông báo phát hành">
-          <div className="lp-announcement-inner">
-            <span className="lp-announcement-pill">Mới</span>
-            <p>
-              <strong>HelpDesk+ B2B SaaS (C1SE.92)</strong> — Tích hợp{" "}
-              <strong>Vector RAG 768 chiều</strong> chống ảo giác &amp; gửi/nhận hình ảnh 2 chiều trên Web · Email · Telegram.
-            </p>
-            <a href="#ai-rag" className="lp-announcement-link">
-              Xem kiến trúc AI RAG <ArrowRight size={13} />
-            </a>
-          </div>
-          <button
-            type="button"
-            className="lp-announcement-close"
-            aria-label="Đóng thông báo"
-            onClick={() => setBannerOpen(false)}
-          >
-            <X size={15} />
-          </button>
-        </div>
-      )}
-
       <header className="lp-header">
         <div className="lp-container lp-header-inner">
           <Link to="/" className="lp-brand" aria-label="HelpDesk+ Trang chủ">
