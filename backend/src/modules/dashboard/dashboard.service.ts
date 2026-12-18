@@ -17,6 +17,7 @@ export interface DashboardSlaSummary {
   eligible: number;
   met: number;
   rate_percent: number | null;
+  avg_first_response_minutes: number | null;
 }
 
 export interface DashboardSummaryResult {
@@ -47,6 +48,7 @@ interface SentimentRow {
 interface SlaRow {
   eligible: number | string;
   met: number | string;
+  avg_first_response_minutes: number | string | null;
 }
 
 function validateCalendarDate(value: string, field: 'from' | 'to'): string {
@@ -170,7 +172,10 @@ export class DashboardService {
                 FROM public.ticket_messages m
                 WHERE m.ticket_id = ft.ticket_id
                   AND m.tenant_id = ft.tenant_id
-                  AND m.sender_type = 'agent'
+                  AND (
+                    m.sender_type = 'agent'
+                    OR (m.sender_type = 'ai' AND COALESCE(m.is_ai_draft, false) = false)
+                  )
               ) AS first_agent_reply_at
             FROM filtered_tickets ft
             LEFT JOIN public.sla_policies sp_direct
@@ -199,7 +204,14 @@ export class DashboardService {
                 AND response_minutes > 0
                 AND first_agent_reply_at IS NOT NULL
                 AND first_agent_reply_at <= created_at + make_interval(mins => response_minutes)
-            )::int AS met
+            )::int AS met,
+            ROUND(
+              (
+                AVG(EXTRACT(EPOCH FROM (first_agent_reply_at - created_at)) / 60.0)
+                FILTER (WHERE first_agent_reply_at IS NOT NULL AND first_agent_reply_at >= created_at)
+              )::numeric,
+              1
+            )::float AS avg_first_response_minutes
           FROM ticket_sla
         `,
         params,
@@ -210,11 +222,19 @@ export class DashboardService {
         urgent_tickets: 0,
         ai_urgent_bumped_tickets: 0,
       };
-      const slaRow = slaRows[0] ?? { eligible: 0, met: 0 };
+      const slaRow = slaRows[0] ?? {
+        eligible: 0,
+        met: 0,
+        avg_first_response_minutes: null,
+      };
       const eligible = Number(slaRow.eligible ?? 0);
       const met = Number(slaRow.met ?? 0);
       const ratePercent =
         eligible === 0 ? null : Math.round((met / eligible) * 10000) / 100;
+      const avgFirstResponseMinutes =
+        slaRow.avg_first_response_minutes == null
+          ? null
+          : Number(slaRow.avg_first_response_minutes);
 
       return {
         total_tickets: Number(totals.total_tickets ?? 0),
@@ -232,6 +252,7 @@ export class DashboardService {
           eligible,
           met,
           rate_percent: ratePercent,
+          avg_first_response_minutes: avgFirstResponseMinutes,
         },
       };
     });

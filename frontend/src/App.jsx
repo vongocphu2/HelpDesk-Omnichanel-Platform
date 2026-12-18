@@ -83,8 +83,6 @@ const teamMembers = [
 
 const DashboardCharts = lazy(() => import("./DashboardCharts.jsx"));
 
-const activity = [];
-
 const AVATAR_TONES = ["mint", "blue", "peach", "lilac"];
 
 function computeInitials(name, fallback = "?") {
@@ -3799,7 +3797,93 @@ function MetricCard({ metric }) {
   );
 }
 
-function ActivityPanel() {
+function formatAvgResponseTime(minutes) {
+  if (minutes === null || minutes === undefined || Number.isNaN(Number(minutes))) {
+    return "—";
+  }
+  const value = Number(minutes);
+  if (value < 1) return "< 1 phút";
+  if (value < 60) {
+    const rounded = Math.round(value * 10) / 10;
+    return `${rounded} phút`;
+  }
+  const hours = Math.round((value / 60) * 10) / 10;
+  return `${hours} giờ`;
+}
+
+function formatActivityTime(isoString) {
+  if (!isoString) return "";
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return "";
+  const diffMinutes = Math.max(0, Math.floor((Date.now() - date.getTime()) / 60000));
+  if (diffMinutes < 1) return "Vừa xong";
+  if (diffMinutes < 60) return `${diffMinutes} phút trước`;
+  const diffHours = Math.floor(diffMinutes / 60);
+  if (diffHours < 24) return `${diffHours} giờ trước`;
+  const diffDays = Math.floor(diffHours / 24);
+  return `${diffDays} ngày trước`;
+}
+
+function ActivityPanel({ recentTickets = [], onOpenTickets }) {
+  const [staffList, setStaffList] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .get("/users")
+      .then((res) => {
+        if (!active) return;
+        const rows = res?.data?.data ?? res?.data ?? [];
+        if (Array.isArray(rows) && rows.length > 0) {
+          setStaffList(
+            rows.map((u, idx) => ({
+              name: u.full_name || u.email || "Thành viên",
+              initials: computeInitials(u.full_name || u.email || "NV"),
+              color: AVATAR_TONES[idx % AVATAR_TONES.length],
+            })),
+          );
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const displayedTeam = staffList.length > 0 ? staffList : teamMembers;
+  const activityItems = recentTickets.slice(0, 5).map((ticket, index) => {
+    const status = normalizeTicketStatus(ticket.status);
+    const assigneeName =
+      ticket.assigned_agent?.full_name ||
+      ticket.assignee_name ||
+      (typeof ticket.assignee === "string" ? ticket.assignee : "");
+    const customerName =
+      ticket.customer?.name || ticket.customer_name || "Khách hàng";
+    const actorName =
+      status === "resolved" || status === "closed"
+        ? assigneeName || "Hệ thống AI"
+        : status === "in_progress"
+          ? assigneeName || "Nhân viên CSKH"
+          : customerName;
+    const action =
+      status === "resolved" || status === "closed"
+        ? "đã giải quyết yêu cầu"
+        : status === "in_progress"
+          ? "đang xử lý yêu cầu"
+          : "vừa gửi yêu cầu mới";
+    const code = ticket.ticket_code || `#${String(ticket.ticket_id || "").slice(0, 8)}`;
+    return {
+      key: ticket.ticket_id || code || index,
+      name: actorName,
+      initials: computeInitials(actorName),
+      color: AVATAR_TONES[index % AVATAR_TONES.length],
+      action,
+      ticket: code,
+      isResolved: status === "resolved" || status === "closed",
+      time: formatActivityTime(ticket.updated_at || ticket.created_at),
+    };
+  });
+
   return (
     <section className="panel activity-panel">
       <div className="panel-heading">
@@ -3809,23 +3893,31 @@ function ActivityPanel() {
         </div>
       </div>
       <div className="activity-list">
-        {activity.length === 0 ? (
+        {activityItems.length === 0 ? (
           <div className="hd-inline-empty">
             Chưa có hoạt động mới.
           </div>
         ) : (
-          activity.map((item, index) => (
-            <div className="activity-item" key={item.ticket}>
+          activityItems.map((item) => (
+            <div className="activity-item" key={item.key}>
               <div className="activity-avatar-wrap">
                 <Avatar initials={item.initials} color={item.color} />
                 <span className="activity-indicator">
-                  {index === 0 ? <Check size={10} /> : <ArrowUpRight size={10} />}
+                  {item.isResolved ? <Check size={10} /> : <ArrowUpRight size={10} />}
                 </span>
               </div>
               <div className="activity-copy">
                 <p>
                   <strong>{item.name}</strong> {item.action}{" "}
-                  <a href={`#${item.ticket}`}>{item.ticket}</a>
+                  <a
+                    href={`#${item.ticket}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      onOpenTickets?.();
+                    }}
+                  >
+                    {item.ticket}
+                  </a>
                 </p>
                 <span>{item.time}</span>
               </div>
@@ -3835,9 +3927,9 @@ function ActivityPanel() {
       </div>
       <div className="team-summary">
         <div className="team-avatars">
-          {teamMembers.map((member) => (
+          {displayedTeam.slice(0, 6).map((member, idx) => (
             <Avatar
-              key={member.initials}
+              key={`${member.name}-${idx}`}
               initials={member.initials}
               color={member.color}
               small
@@ -3846,7 +3938,7 @@ function ActivityPanel() {
           ))}
         </div>
         <span>
-          <strong>{teamMembers.length} thành viên</strong> trong nhóm hỗ trợ
+          <strong>{displayedTeam.length} thành viên</strong> trong nhóm hỗ trợ
         </span>
       </div>
     </section>
@@ -5472,6 +5564,9 @@ function App() {
     total: 0,
     resolved: 0,
     pending: 0,
+    avgResponseMinutes: null,
+    slaRatePercent: null,
+    recentTickets: [],
   });
   const pathname = location.pathname.replace(/\/+$/, "") || "/";
 
@@ -5559,11 +5654,38 @@ function App() {
                 ["resolved", "closed"].includes(normalizeTicketStatus(t.status)),
               ).length;
               const pending = Math.max(0, total - resolved);
-              setDashboardStats({ total, resolved, pending });
+              const recentTickets = [...items]
+                .sort(
+                  (a, b) =>
+                    new Date(b.updated_at || b.created_at || 0).getTime() -
+                    new Date(a.updated_at || a.created_at || 0).getTime(),
+                )
+                .slice(0, 5);
+              setDashboardStats((prev) => ({
+                ...prev,
+                total,
+                resolved,
+                pending,
+                recentTickets,
+              }));
             }
           })
           .catch(() => { });
       }
+      api
+        .get("/dashboard/summary")
+        .then((res) => {
+          if (!isMounted) return;
+          const summary = res?.data?.sla ? res.data : res;
+          if (summary?.sla) {
+            setDashboardStats((prev) => ({
+              ...prev,
+              avgResponseMinutes: summary.sla.avg_first_response_minutes ?? null,
+              slaRatePercent: summary.sla.rate_percent ?? null,
+            }));
+          }
+        })
+        .catch(() => { });
     };
 
     fetchStats();
@@ -5599,11 +5721,14 @@ function App() {
     },
     {
       label: "Thời gian phản hồi TB",
-      value: "—",
-      footnote: "Xem tỷ lệ đúng hạn SLA bên dưới",
+      value: formatAvgResponseTime(dashboardStats.avgResponseMinutes),
+      footnote:
+        dashboardStats.slaRatePercent !== null
+          ? `Tỷ lệ đúng hạn SLA: ${dashboardStats.slaRatePercent}%`
+          : "Tính theo phản hồi đầu tiên (AI & CSKH)",
       icon: Activity,
       tone: "coral",
-      neutral: true,
+      neutral: dashboardStats.avgResponseMinutes === null,
     },
   ];
 
@@ -5778,7 +5903,14 @@ function App() {
     setGlobalSearchOpen(false);
     setActive("Dashboard");
     setSidebarOpen(false);
-    setDashboardStats({ total: 0, resolved: 0, pending: 0 });
+    setDashboardStats({
+      total: 0,
+      resolved: 0,
+      pending: 0,
+      avgResponseMinutes: null,
+      slaRatePercent: null,
+      recentTickets: [],
+    });
     routeNavigate("/login", { replace: true });
   };
   const selectGlobalSearchResult = (result) => {
@@ -5889,7 +6021,10 @@ function App() {
               >
                 <DashboardCharts />
               </Suspense>
-              <ActivityPanel />
+              <ActivityPanel
+                recentTickets={dashboardStats.recentTickets}
+                onOpenTickets={() => navigate("Ticket List")}
+              />
             </div>
             <TicketTable onViewAll={() => navigate("Ticket List")} />
             <footer className="dashboard-footer">
