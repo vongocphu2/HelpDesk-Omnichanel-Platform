@@ -3115,6 +3115,18 @@ function Sidebar({
               {badge && <span className="nav-badge">{badge}</span>}
             </button>
           ))}
+          {userDisplay.roleKey !== "platform_admin" && (
+            <a
+              href="/customer-portal"
+              target="_blank"
+              rel="noreferrer"
+              className="nav-item hd-portal-link"
+              title="Mở cổng gửi yêu cầu dành cho khách hàng"
+            >
+              <Globe2 size={18} aria-hidden="true" />
+              <span>Cổng khách hàng ↗</span>
+            </a>
+          )}
         </nav>
         <div className="sidebar-bottom">
           {userDisplay.roleKey !== "platform_admin" && (
